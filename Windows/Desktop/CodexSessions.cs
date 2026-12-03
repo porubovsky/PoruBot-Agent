@@ -1,0 +1,90 @@
+using System.Diagnostics;
+using System.Text.Json;
+
+static class CodexSessions
+{
+    public static async Task<IReadOnlyList<SavedSession>> List(string executable, string provider, CancellationToken token)
+    {
+        var start = new ProcessStartInfo(executable)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+        };
+        start.ArgumentList.Add("app-server");
+        start.ArgumentList.Add("-c");
+        start.ArgumentList.Add("model_provider=\"openai\"");
+        foreach (var name in new[] { "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_IDENTITY_TOKEN_FILE", "OPENAI_BASE_URL" })
+            start.Environment.Remove(name);
+
+        using var process = Process.Start(start) ?? throw new IOException("Could not launch Codex CLI.");
+        var stderr = process.StandardError.ReadToEndAsync(token);
+        int requestId = 0;
+        async Task Send(object message)
+        {
+            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(message).AsMemory(), token);
+            await process.StandardInput.FlushAsync(token);
+        }
+        async Task<JsonElement> Call(string method, object parameters)
+        {
+            var id = ++requestId;
+            await Send(new { id, method, @params = parameters });
+            while (await process.StandardOutput.ReadLineAsync(token) is { } line)
+            {
+                using var json = JsonDocument.Parse(line);
+                if (!json.RootElement.TryGetProperty("id", out var replyId) ||
+                    replyId.ValueKind != JsonValueKind.Number || replyId.GetInt32() != id) continue;
+                if (json.RootElement.TryGetProperty("result", out var result)) return result.Clone();
+                throw new IOException("Codex could not read its local conversations.");
+            }
+            throw new IOException("Codex CLI closed before returning its local conversations.");
+        }
+
+        try
+        {
+            await Call("initialize", new { clientInfo = new { name = "porubot_agent", title = "Chernushka", version = "3.0.0" } });
+            await Send(new { method = "initialized" });
+            var sessions = new List<SavedSession>();
+            var ids = new HashSet<Guid>();
+            var cursors = new HashSet<string>();
+            string? cursor = null;
+            do
+            {
+                var page = await Call("thread/list", new
+                {
+                    cursor, limit = 50, sortKey = "updated_at", modelProviders = Array.Empty<string>(),
+                    sourceKinds = new[] { "cli", "vscode", "exec", "appServer", "unknown" }
+                });
+                foreach (var row in page.GetProperty("data").EnumerateArray())
+                {
+                    var id = Text(row, "id");
+                    var folder = Text(row, "cwd");
+                    if (!Guid.TryParse(id, out var uuid) || !ids.Add(uuid) || !Path.IsPathFullyQualified(folder)) continue;
+                    var title = Text(row, "name");
+                    if (string.IsNullOrWhiteSpace(title)) title = Text(row, "preview");
+                    title = title.Split('\n', 2)[0].Trim();
+                    if (title.Length > 120) title = title[..120];
+                    if (title.Length == 0) title = id;
+                    sessions.Add(new SavedSession(id, provider, folder, title));
+                }
+                cursor = Text(page, "nextCursor");
+                if (cursor.Length == 0) return sessions;
+            } while (cursors.Add(cursor));
+            throw new IOException("Codex returned a duplicate history cursor.");
+        }
+        finally
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            try { await stderr; }
+            catch (Exception error) when (error is IOException or OperationCanceledException) { }
+        }
+    }
+
+    private static string Text(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() ?? "" : "";
+}

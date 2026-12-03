@@ -6,9 +6,10 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <AssemblyName>PoruBot Agent</AssemblyName>
+    <AssemblyName>Chernushka</AssemblyName>
+    <Product>Chernushka</Product>
     <ApplicationIcon>../PoruBot.ico</ApplicationIcon>
-    <Version>2.12.1</Version>
+    <Version>3.0.0</Version>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
   </PropertyGroup>
   <ItemGroup>

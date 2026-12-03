@@ -8,13 +8,13 @@
 
 <p align="center">Агенты для кода, таблиц и файлов в одном окне.<br>Выберите папку, напишите задачу и запустите агента со своим API-ключом.</p>
 
-<p align="center"><a href="https://github.com/porubovsky/PoruBot-Agent/releases/latest"><strong>Скачать для macOS</strong></a> · <a href="https://github.com/porubovsky/PoruBot-Agent/releases/tag/v2.12.1">Windows x64</a></p>
+<p align="center"><a href="https://github.com/porubovsky/PoruBot-Agent/releases/latest"><strong>Скачать для macOS</strong></a> · <a href="https://github.com/porubovsky/PoruBot-Agent/releases/latest">Windows x64</a></p>
 
 ![Chernushka на macOS. Слева настройки модели, справа задача и сводка по продажам](Artwork/screenshots/macos-agent.png)
 
 ## С чего начать
 
-1. Скачайте сборку на странице релиза. На **macOS 13+ (Intel и Apple Silicon)** откройте DMG и перетащите Chernushka в «Программы». На **Windows 10/11 x64** распакуйте ZIP и откройте `PoruBot Agent.exe`.
+1. Скачайте сборку на странице релиза. На **macOS 13+ (Intel и Apple Silicon)** откройте DMG и перетащите Chernushka в «Программы». На **Windows 10/11 x64** распакуйте ZIP и откройте `Chernushka.exe`.
 2. Выберите движок, вставьте API-ключ и укажите рабочую папку. Если нужного CLI ещё нет, Chernushka скачает и запустит официальный установщик.
 3. Напишите задачу, например «Посмотри таблицу продаж и найди самый загруженный день». Выберите модель и Thinking level или оставьте настройки по умолчанию.
 

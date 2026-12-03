@@ -59,6 +59,8 @@ sealed class AgentWindow : Form
     private readonly ModernSwitch plan = new() { Text = T("Только план", "Plan only") };
     private readonly ThemeChoice sessions = new() { AccessibleName = T("Разговор", "Conversation"), Width = 250 };
     private bool updatingSessions;
+    private bool browsingCodex;
+    private static string CodexHistoryOption => T("Переписки Codex…", "Codex conversations…");
     private string? selectedSession;
     private readonly ReadableLabel taskHeading = new() { Text = T("Задача", "Task"), Dock = DockStyle.Fill };
     private string? generatedImagePath;
@@ -89,7 +91,7 @@ sealed class AgentWindow : Form
     public AgentWindow(Settings initialSettings)
     {
         settings = initialSettings;
-        Text = "PoruBot Agent";
+        Text = "Chernushka";
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new(1160, 800);
         MinimumSize = new(870, 650);
@@ -115,7 +117,7 @@ sealed class AgentWindow : Form
         header.ColumnStyles.Add(new(SizeType.Absolute, 122));
         var picture = new PictureBox { Image = Icon?.ToBitmap(), SizeMode = PictureBoxSizeMode.Zoom, Dock = DockStyle.Fill };
         header.Controls.Add(picture, 0, 0);
-        header.Controls.Add(new ReadableLabel { Text = "PoruBot Agent", Dock = DockStyle.Fill, Font = Title, TextAlign = ContentAlignment.MiddleLeft }, 1, 0);
+        header.Controls.Add(new ReadableLabel { Text = "Chernushka", Dock = DockStyle.Fill, Font = Title, TextAlign = ContentAlignment.MiddleLeft }, 1, 0);
         state.Text = T("Готов к запуску", "Ready");
         state.Dock = DockStyle.Fill;
         state.Name = "muted";
@@ -188,7 +190,7 @@ sealed class AgentWindow : Form
         taskBar.Controls.Add(taskHeading, 0, 0);
         taskBar.Controls.Add(sessions, 1, 0);
         workspace.Controls.Add(taskBar, 0, 1);
-        sessions.SelectedIndexChanged += (_, _) => SelectSession();
+        sessions.SelectedIndexChanged += async (_, _) => await SelectSession();
         workspace.Controls.Add(new FieldFrame(prompt) { Dock = DockStyle.Fill }, 0, 2);
         void SizePrompt()
         {
@@ -259,11 +261,7 @@ sealed class AgentWindow : Form
         {
             using var dialog = new FolderBrowserDialog { SelectedPath = WorkingFolder };
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
-            folder.Text = dialog.SelectedPath;
-            folder.Tag = dialog.SelectedPath;
-            selectedSession = null;
-            RefreshSessions();
-            SaveAccess();
+            SetWorkingFolder(dialog.SelectedPath, null);
         };
         saveKey.Click += (_, _) =>
         {
@@ -390,7 +388,12 @@ sealed class AgentWindow : Form
     {
         if (previous is not null) keys[previous] = key.Text;
         var selected = Selected;
-        if (previous != selected) selectedSession = null;
+        if (previous != selected)
+        {
+            selectedSession = null;
+            ClearRepeat();
+            models.Clear();
+        }
         previous = selected;
         key.PlaceholderText = selected.Key;
         if (keys.TryGetValue(selected, out var value)) key.Text = value;
@@ -440,7 +443,7 @@ sealed class AgentWindow : Form
     {
         bool supportsSessions = !ImageMode && (Selected.Gemini || Selected.Codex);
         sessions.Visible = supportsSessions;
-        sessions.Enabled = job is null && Directory.Exists(WorkingFolder);
+        sessions.Enabled = job is null && !browsingCodex && (Directory.Exists(WorkingFolder) || Selected.Codex);
         if (!supportsSessions) return;
         updatingSessions = true;
         try
@@ -455,17 +458,23 @@ sealed class AgentWindow : Form
                 index = sessions.Items.Count;
                 sessions.Items.Add(new SavedSession(selectedSession, Selected.Name, WorkingFolder, T("Разговор по ID", "Conversation by ID")));
             }
-            sessions.Items.Add(T("Открыть по ID…", "Open by ID…"));
+            if (Selected.Codex) sessions.Items.Add(CodexHistoryOption);
+            if (Directory.Exists(WorkingFolder)) sessions.Items.Add(T("Открыть по ID…", "Open by ID…"));
             sessions.SelectedIndex = Math.Max(0, index);
         }
         finally { updatingSessions = false; }
     }
 
-    private void SelectSession()
+    private async Task SelectSession()
     {
-        if (updatingSessions) return;
-        if (sessions.SelectedItem is SavedSession item) { selectedSession = item.Id; return; }
-        if (sessions.SelectedIndex == 0) { selectedSession = null; return; }
+        if (updatingSessions || browsingCodex) return;
+        if (sessions.SelectedItem is SavedSession item) { selectedSession = item.Id; ClearRepeat(); return; }
+        if (sessions.SelectedIndex == 0) { selectedSession = null; ClearRepeat(); return; }
+        if (Equals(sessions.SelectedItem, CodexHistoryOption))
+        {
+            await BrowseCodexSessions();
+            return;
+        }
         using var dialog = new Form { Text = T("Продолжить разговор по ID", "Resume conversation by ID"), ClientSize = new(390, 94),
             FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
             MinimizeBox = false, MaximizeBox = false, Font = Font };
@@ -475,8 +484,91 @@ sealed class AgentWindow : Form
         field.TextChanged += (_, _) => confirm.Enabled = Guid.TryParse(field.Text.Trim(), out _);
         dialog.Controls.AddRange([field, confirm]);
         dialog.AcceptButton = confirm;
-        if (dialog.ShowDialog(this) == DialogResult.OK) selectedSession = field.Text.Trim();
+        if (dialog.ShowDialog(this) == DialogResult.OK) { selectedSession = field.Text.Trim(); ClearRepeat(); }
         RefreshSessions();
+    }
+
+    private void ClearRepeat()
+    {
+        lastRun = null;
+        repeat.Enabled = false;
+    }
+
+    private void SetWorkingFolder(string path, string? session)
+    {
+        folder.Text = path;
+        folder.Tag = path;
+        selectedSession = session;
+        ClearRepeat();
+        RefreshSessions();
+        SaveAccess();
+    }
+
+    private async Task BrowseCodexSessions()
+    {
+        var provider = Selected;
+        if (provider.Find() is not { } executable)
+        {
+            state.Text = T("Сначала установи Codex CLI.", "Install Codex CLI first.");
+            RefreshSessions();
+            return;
+        }
+        browsingCodex = true;
+        sessions.Enabled = false;
+        state.Text = T("Загружаю переписки Codex…", "Loading Codex conversations…");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        try
+        {
+            var all = await CodexSessions.List(executable, provider.Name, timeout.Token);
+            if (IsDisposed || provider != Selected || ImageMode || job is not null) return;
+            var available = all.Where(s => Directory.Exists(s.Folder)).ToArray();
+            if (available.Length == 0)
+            {
+                state.Text = T("Переписки Codex с доступными папками не найдены.", "No Codex conversations with available folders were found.");
+                return;
+            }
+
+            using var dialog = new Form { Text = CodexHistoryOption, ClientSize = new(590, 355),
+                StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false, Font = Font };
+            var search = new TextBox { Dock = DockStyle.Top, PlaceholderText = T("Поиск по названию и папке", "Search titles and folders") };
+            var list = new ListBox { Dock = DockStyle.Fill, HorizontalScrollbar = true,
+                DisplayMember = nameof(CodexSessionRow.Label) };
+            var open = new Button { Text = T("Открыть", "Open"), Dock = DockStyle.Bottom, DialogResult = DialogResult.OK };
+            void Filter()
+            {
+                var value = search.Text.Trim();
+                list.DataSource = available.Where(s => s.Title.Contains(value, StringComparison.CurrentCultureIgnoreCase)
+                    || s.Folder.Contains(value, StringComparison.OrdinalIgnoreCase))
+                    .Select(s => new CodexSessionRow(s)).ToArray();
+                open.Enabled = list.SelectedItem is not null;
+            }
+            search.TextChanged += (_, _) => Filter();
+            list.DoubleClick += (_, _) => { if (list.SelectedItem is not null) dialog.DialogResult = DialogResult.OK; };
+            dialog.Controls.AddRange([list, open, search]);
+            dialog.AcceptButton = open;
+            Filter();
+            if (dialog.ShowDialog(this) == DialogResult.OK && list.SelectedItem is CodexSessionRow row)
+            {
+                var remembered = (settings.Sessions ?? []).Where(s => s.Id != row.Session.Id || s.Engine != provider.Name);
+                settings = settings with { Sessions = remembered.Prepend(row.Session).Take(200).ToArray() };
+                SetWorkingFolder(row.Session.Folder, row.Session.Id);
+            }
+            state.Text = T("Готов к запуску", "Ready");
+        }
+        catch (Exception e) when (e is IOException or OperationCanceledException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
+        {
+            if (!IsDisposed) state.Text = T("Не удалось загрузить переписки Codex.", "Could not load Codex conversations.");
+        }
+        finally
+        {
+            browsingCodex = false;
+            if (!IsDisposed) RefreshSessions();
+        }
+    }
+
+    private sealed record CodexSessionRow(SavedSession Session)
+    {
+        public string Label => $"{Session.Title}  ·  {Session.Folder}";
     }
 
     private void RememberSession(Engine provider, string directory, string id, string prompt, string key)
@@ -509,8 +601,8 @@ sealed class AgentWindow : Form
     {
         var command = Selected.AccountCommand;
         var message = T("Выполни в терминале: ", "Run in a terminal: ") + command
-            + T("\nЗаверши вход у провайдера и вернись в PoruBot.\n\nСкопировать команду?",
-                "\nComplete sign-in with the provider, then return to PoruBot.\n\nCopy the command?");
+            + T("\nЗаверши вход у провайдера и вернись в Chernushka.\n\nСкопировать команду?",
+                "\nComplete sign-in with the provider, then return to Chernushka.\n\nCopy the command?");
         if (Selected.Gemini)
             message += T("\nДля agy убери modelProvider: gemini из настроек CLI, если он задан.",
                 "\nFor agy, remove modelProvider: gemini from CLI settings if set.");
@@ -531,7 +623,7 @@ sealed class AgentWindow : Form
             updated.Save();
             settings = updated;
             if ((language == "en") != L10n.IsEnglish)
-                MessageBox.Show(this, T("Новый язык включится при следующем запуске PoruBot.", "The new language will take effect the next time you open PoruBot."),
+                MessageBox.Show(this, T("Новый язык включится при следующем запуске Chernushka.", "The new language will take effect the next time you open Chernushka."),
                     T("Язык интерфейса", "Interface language"));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)

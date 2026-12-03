@@ -110,7 +110,7 @@ static class ImageGeneration
         }
         if (bytes.Length == 0) throw new InvalidOperationException(T("API вернул пустую картинку.", "The API returned an empty image."));
         token.ThrowIfCancellationRequested();
-        var path = Path.Combine(folder, $"PoruBot-{Guid.NewGuid().ToString("N")[..12]}.{extension}");
+        var path = Path.Combine(folder, $"Chernushka-{Guid.NewGuid().ToString("N")[..12]}.{extension}");
         await using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         try { await file.WriteAsync(bytes, token); }
         catch { file.Close(); File.Delete(path); throw; }
