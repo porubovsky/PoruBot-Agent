@@ -4,67 +4,63 @@
 
 <p align="center"><a href="README.md">Русский</a> · <strong>English</strong></p>
 
-<p align="center">Run agents for code, spreadsheets, and files from one window.<br>Choose a folder, describe the task, and run an agent with your own API key.</p>
+**Chernushka is a graphical interface for command-line AI agents on macOS and Windows.** Pick an agent and a project folder, write a task in the app, and read the answer in the same window. Chernushka runs the selected agent's CLI and shows its progress.
 
-<p align="center"><a href="https://github.com/porubovsky/PoruBot-Agent/releases/latest"><strong>Download for macOS</strong></a> · <a href="https://github.com/porubovsky/PoruBot-Agent/releases/latest">Windows x64</a></p>
+**API key setup is built in.** Enter your provider's key in the app, or sign in with an account if the agent supports it.
 
-![Chernushka on macOS, with model settings on the left and a sales analysis on the right](Artwork/screenshots/macos-agent.png)
+<p align="center"><a href="https://github.com/porubovsky/PoruBot-Agent/releases/latest"><strong>Download for macOS</strong></a> · <a href="https://github.com/porubovsky/PoruBot-Agent/releases/latest">Download for Windows x64</a></p>
+
+![Chernushka on macOS showing a sample sales analysis](Artwork/screenshots/macos-agent.png)
 
 ## Getting started
 
-1. Download a build from the release page. On **macOS 13+ (Intel and Apple Silicon)**, open the DMG and drag Chernushka to Applications. On **Windows 10/11 x64**, extract the ZIP and open `Chernushka.exe`.
-2. Choose an engine, enter your API key, and select a working folder. If the CLI is missing, Chernushka downloads and runs the provider's official installer.
-3. Describe a task, such as “Look at the sales spreadsheet and find the busiest day.” Choose a model and thinking level or use the defaults.
+1. **Install the app.** On macOS 13+ (Intel and Apple Silicon), open the DMG and drag Chernushka to Applications. On Windows 10/11 x64, extract the ZIP and open `Chernushka.exe`.
+2. **Pick an agent.** If its CLI is missing, Chernushka downloads and runs the official installer.
+3. **Connect and run a task.** Enter your key under Connection or choose a supported account sign-in option. Select a project folder and describe the task. For example: “Look at the sales spreadsheet and find the busiest day.”
 
-| Engine | API key |
-| --- | --- |
-| Antigravity | Gemini API key from Google AI Studio |
-| Codex | OpenAI API key |
-| Claude Code | Anthropic API key |
-| OpenRouter | OpenRouter API key. Runs through Claude Code. |
+## Agents and sign-in options
 
-On macOS, **Remember key** saves your key in Keychain. On Windows, **Save key** uses encrypted storage tied to your Windows profile. The Windows toolbar offers light, dark, and system themes.
+| Agent | API key | Account sign-in |
+| --- | --- | --- |
+| Antigravity | Gemini key from Google AI Studio | CLI account |
+| Codex | OpenAI | ChatGPT on macOS, CLI account on Windows |
+| Claude Code | Anthropic | CLI account |
+| OpenRouter through Claude Code | OpenRouter | API key required |
 
-Choose **Русский** or **English** in the toolbar. The language changes the next time you launch Chernushka.
+For a CLI account, **How to sign in…** shows the sign-in command. With **ChatGPT** on macOS, Chernushka uses your current Codex CLI session. If you need to sign in, **Sign in with ChatGPT…** opens the sign-in page in your browser.
 
-On macOS, **Check for updates…** checks GitHub for the latest stable release. If a new version is available, click **Update and relaunch**.
-
-On macOS, choose **ChatGPT** under Connection for Codex. Chernushka uses the current Codex CLI session. If you need to sign in, click **Sign in with ChatGPT…** and complete sign-in in your browser. Codex CLI supplies the models and reasoning levels. Click **Refresh Codex models** to reload the list.
-
-For Antigravity and Claude Code, and for Codex on Windows, select **CLI account** and open **How to sign in…**. OpenRouter requires an API key.
+To keep a key, use **Remember key** on macOS or **Save key** on Windows. The app uses macOS Keychain or encrypted storage tied to your Windows profile.
 
 ## What you can do
 
-- **Work on a project.** **Freeform** sends your text as written. Choose **Code**, **Data**, or **Question** for task-specific instructions. Select **Template…** to edit and save the instructions for the selected mode. Use **Prompt** to edit the text for a single run. Use the **Plan** CLI mode to ask for an outline before changes begin.
-- **Resume a conversation.** For Codex and Antigravity, select a previous conversation for the working folder. On macOS, **Codex conversations…** loads local Codex CLI conversations and lets you search by title, preview, or folder. Use **All folders** to find conversations from other projects. You can also enter a session ID from the CLI.
-- **Follow a run.** The status line shows what the CLI is doing and how much time has elapsed. Expand **Activity** to see the sequence of events for the current or most recent task. Responses appear as CLI messages arrive. Click **Copy** to copy the response. **Stop** keeps the output received so far. **Repeat** sends the last request again with the same settings. Changes already made to files remain after you stop a run.
-- **Track usage.** Chernushka shows token counts when the CLI reports them. It displays Claude Code's cost estimate and can estimate OpenRouter costs from current catalog rates when exact model IDs and token counts are available.
+- **Set up a run.** Choose a model and thinking level. **Code**, **Data**, and **Question** add instructions to the task. **Freeform** sends your text as written. You can customize the templates.
+- **Follow the run and read the answer.** See the steps and copy the answer as it comes in. You can stop or repeat the request. Stopping leaves any file changes the agent has already made.
+- **Continue conversations.** Reopen saved Codex and Antigravity conversations. The Codex picker also finds local CLI conversations from other folders.
+- **Check usage.** See token counts when the CLI reports them. Cost estimates are also available for Claude Code and OpenRouter when there is enough information to calculate them.
 
-**History** keeps up to 150 local runs. Search or remove entries, reopen a prompt and response, or continue a supported session. **Codex conversations…** also shows CLI conversations from the selected folder or all projects. **Thinking** displays the text that the CLI makes visible.
+On macOS, **History** keeps up to 150 runs and **Thinking** shows text supplied by the CLI. **Check for updates…** checks GitHub releases. On Windows, you can choose a light, dark, or system theme. Change the language in the toolbar and restart the app to apply it.
 
-## Generate images
+## Images
 
-Switch to **Image**, choose Google (Nano Banana 2.1) or OpenAI (GPT Image 2.6 Flare), and describe the image you want. Chernushka saves the result to the working folder. On macOS, choose **ChatGPT** under Connection for OpenAI to generate with your Codex account. Images count toward your Codex usage limits. Google and **API key** mode require the selected provider’s API key.
+Use **Image** to create a picture with Google or OpenAI. Enter a description and optionally attach a PNG, JPEG, or WebP reference up to 10 MB. The reference is sent to the selected provider with your request. The result appears in the app and is saved as a separate file in the working folder.
 
-To guide either generator with an image, select **Add reference…**, choose a PNG, JPEG, or WebP file up to 10 MB, and describe what to keep or change. Chernushka sends the reference with your prompt when you run the request. The result is saved as a separate file.
+Google and OpenAI support API key access. On macOS, OpenAI also offers ChatGPT sign-in. That option uses your Codex usage limits.
 
-![Image mode on macOS in the light theme, with an example prompt and output](Artwork/screenshots/macos-image.png)
-
-*The screenshots show demo content in the Russian interface.*
+![Chernushka Image mode on macOS with a sample prompt and picture](Artwork/screenshots/macos-image.png)
 
 <details>
-<summary>Agent access</summary>
+<summary>File and command access</summary>
 
-Start with the project's working folder. Extended access settings persist between launches. Plan mode leaves extended access disabled. Antigravity has separate controls for allowing all commands, accessing other folders, and running commands outside the sandbox within your operating system permissions.
+Choose the folder the agent will work in. Use **Agent access** to allow broader access. Settings are saved between runs. Plan mode leaves broader access disabled. Antigravity has separate controls for commands, other folders, and running commands outside the sandbox within your operating system permissions.
 
-On Windows, Claude Code and OpenRouter can work with files. Choose Antigravity or Codex for tasks that require running shell commands.
+On Windows, Claude Code and OpenRouter can work with files. To run shell commands, choose Antigravity or Codex.
 
 </details>
 
 <details>
-<summary>Build from source</summary>
+<summary>Build and test</summary>
 
-On macOS, install the Xcode Command Line Tools and run `bash macOS/build.sh`. The script builds for the current Mac's architecture. Run `bash macOS/tests/run.sh` to check CLI output handling and cancellation without API keys.
+On macOS, install Xcode Command Line Tools and run `bash macOS/build.sh`. It builds for your Mac's architecture. Run `bash macOS/tests/run.sh` to check CLI output and cancellation without API keys.
 
 For Windows, use the .NET 10 SDK.
 
@@ -72,6 +68,6 @@ For Windows, use the .NET 10 SDK.
 dotnet publish Windows/Desktop/PoruBot.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
 ```
 
-The icon source and packaging script are in `Artwork`.
+The source icon and packaging script are in `Artwork`.
 
 </details>
