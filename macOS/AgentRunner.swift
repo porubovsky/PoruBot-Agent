@@ -190,7 +190,7 @@ final class Runner: ObservableObject {
     private var processGroup: pid_t?
     private var stopMessage: String?
 
-    func clearResult() {
+    func clearResult(preserveModels: Bool = false) {
         pricingJob?.cancel()
         status = tr("Готово к запуску", "Ready")
         response = ""
@@ -203,11 +203,11 @@ final class Runner: ObservableObject {
         activity = []
         generatedImage = nil
         finishedSession = nil
-        models = []
+        if !preserveModels { models = [] }
     }
 
     func restore(_ entry: HistoryEntry) {
-        clearResult()
+        clearResult(preserveModels: true)
         status = entry.status
         response = entry.response
         thinking = entry.thinking
@@ -218,7 +218,7 @@ final class Runner: ObservableObject {
     }
 
     func showConversation(_ conversation: CodexConnection.Conversation) {
-        clearResult()
+        clearResult(preserveModels: true)
         response = conversation.response
         thinking = conversation.thinking
     }
@@ -226,7 +226,7 @@ final class Runner: ObservableObject {
     static let executable = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".local/bin/agy").path
 
-    func generateImage(using provider: ImageGeneration, prompt: String, key: String, folder: String, timeout: Int, reference: URL?, codex: String?) {
+    func generateImage(using provider: ImageGeneration, prompt: String, key: String, folder: String, timeout: Int?, reference: URL?, codex: String?) {
         guard !working else { return }
         var directory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder, isDirectory: &directory), directory.boolValue else {
@@ -298,7 +298,7 @@ final class Runner: ObservableObject {
     }
 
     func start(engine: Engine, path: String, folder: String, key: String, model: String,
-               effort: String, mode: String, timeout: Int, prompt: String?, commands: [String] = [], allFolders: Bool = false, outsideSandbox: Bool = false, sessionID: String? = nil, account: Bool = false) {
+               effort: String, mode: String, timeout: Int?, prompt: String?, commands: [String] = [], allFolders: Bool = false, outsideSandbox: Bool = false, sessionID: String? = nil, account: Bool = false) {
         guard !working else { return }
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard account || !key.isEmpty else { status = tr("Вставь ключ ", "Enter the key for ") + engine.keyName + "."; return }
@@ -317,7 +317,7 @@ final class Runner: ObservableObject {
             model: model, resumedSessionID: sessionID)
     }
 
-    private func run(_ task: Process, engine: Engine, key: String, prompt: String?, timeout: Int,
+    private func run(_ task: Process, engine: Engine, key: String, prompt: String?, timeout: Int?,
                      model: String = "", resumedSessionID: String? = nil, installerCompletion: (() -> Void)? = nil) {
         let installing = installerCompletion != nil
         let output = Pipe()
@@ -594,6 +594,7 @@ final class Runner: ObservableObject {
             }
         }
 
+        guard let timeout else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(timeout)) { [weak self, weak task] in
             guard let self, let task, self.process === task, self.stopMessage == nil else { return }
             self.stop(reason: tr("Запуск остановлен по лимиту времени.", "Stopped at the time limit."))
@@ -658,8 +659,8 @@ final class Runner: ObservableObject {
         let group = processGroup
         if let group { kill(-group, SIGTERM) }
         else if process.isRunning { process.terminate() }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak process] in
-            guard let self, let process, self.process === process, process.isRunning else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak process] in
+            guard let process, process.isRunning else { return }
             kill(group.map { -$0 } ?? pid, SIGKILL)
         }
     }

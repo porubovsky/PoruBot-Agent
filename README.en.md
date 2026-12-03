@@ -8,7 +8,7 @@
 
 **API key setup is built in.** Enter your provider's key in the app, or sign in with an account if the agent supports it.
 
-<p align="center"><a href="https://github.com/porubovsky/PoruBot-Agent/releases/latest"><strong>Download for macOS</strong></a> · <a href="https://github.com/porubovsky/PoruBot-Agent/releases/latest">Download for Windows x64</a></p>
+<p align="center"><a href="https://github.com/porubovsky/chernushka/releases/latest"><strong>Download for macOS</strong></a> · <a href="https://github.com/porubovsky/chernushka/releases/latest">Download for Windows x64</a></p>
 
 ![Chernushka on macOS showing a sample sales analysis](Artwork/screenshots/macos-agent.png)
 

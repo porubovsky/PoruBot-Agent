@@ -9,6 +9,19 @@ func tr(_ russian: String, _ english: String) -> String {
     AppLanguage.current == "en" ? english : russian
 }
 
+func reasoningEffortLabel(_ value: String) -> String {
+    switch value {
+    case "none": return tr("Без размышлений", "None")
+    case "minimal": return tr("Минимальный", "Minimal")
+    case "low": return tr("Низкий", "Low")
+    case "medium": return tr("Средний", "Medium")
+    case "high": return tr("Высокий", "High")
+    case "xhigh": return tr("Очень высокий", "Extra high")
+    case "max": return tr("Максимальный", "Maximum")
+    default: return value
+    }
+}
+
 enum Engine: String, CaseIterable {
     case gemini = "Antigravity", claude = "Claude Code", codex = "Codex", router = "OpenRouter"
 

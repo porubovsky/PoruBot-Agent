@@ -8,7 +8,7 @@
 
 **Подключение по API-ключу встроено в приложение.** Ключ своего провайдера можно ввести прямо в окне. Если агент поддерживает вход через аккаунт, можно использовать и этот способ.
 
-<p align="center"><a href="https://github.com/porubovsky/PoruBot-Agent/releases/latest"><strong>Скачать для macOS</strong></a> · <a href="https://github.com/porubovsky/PoruBot-Agent/releases/latest">Скачать для Windows x64</a></p>
+<p align="center"><a href="https://github.com/porubovsky/chernushka/releases/latest"><strong>Скачать для macOS</strong></a> · <a href="https://github.com/porubovsky/chernushka/releases/latest">Скачать для Windows x64</a></p>
 
 ![Интерфейс Chernushka на macOS с демонстрационным анализом продаж](Artwork/screenshots/macos-agent.png)
 

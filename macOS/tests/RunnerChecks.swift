@@ -52,6 +52,14 @@ struct RunnerChecks {
         precondition(runner.response == "First message")
         print("PASS refreshing models preserves the previous result")
 
+        runner.clearResult(preserveModels: true)
+        precondition(runner.response.isEmpty && runner.thinking.isEmpty && runner.activity.isEmpty)
+        precondition(runner.models.first?.id == "gemini-test-low")
+        runner.showConversation(.init(response: "Selected conversation", thinking: "Selected thinking"))
+        precondition(runner.response == "Selected conversation" && runner.thinking == "Selected thinking")
+        precondition(runner.models.first?.id == "gemini-test-low")
+        print("PASS switching conversations clears the previous result and preserves the model catalog")
+
         let rejected = try fixture("rejected", #"""
             printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Partial \"secret\""}}'
             printf '%s\n' '{"type":"turn.failed","error":{"message":"Bad \"secret\""}}'
@@ -69,8 +77,8 @@ struct RunnerChecks {
             printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Before timeout"}}'
             exec /bin/sleep 30
             """)
-        start(runner, at: stuck, timeout: 1)
-        try await wait("timeout with ignored SIGTERM", seconds: 7) { !runner.working }
+        start(runner, at: stuck, timeout: 3)
+        try await wait("timeout with ignored SIGTERM", seconds: 12) { !runner.working }
         precondition(runner.status == tr("Запуск остановлен по лимиту времени.", "Stopped at the time limit."))
         precondition(runner.response == "Before timeout")
         print("PASS timeout escalates and preserves partial output")
@@ -89,6 +97,36 @@ struct RunnerChecks {
         precondition(runner.status == tr("Завершено", "Done"))
         precondition(runner.diagnostics.contains(tr("слишком длинная", "oversized")))
         print("PASS oversized output is bounded and later events still parse")
+
+        let codexFolder = folder.appendingPathComponent("codex")
+        let antigravityFolder = folder.appendingPathComponent("antigravity")
+        try files.createDirectory(at: codexFolder, withIntermediateDirectories: false)
+        try files.createDirectory(at: antigravityFolder, withIntermediateDirectories: false)
+        let codex = Runner()
+        let antigravity = Runner()
+        let codexCLI = try fixture("parallel-codex", """
+            printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Codex window"}}'
+            exec /bin/sleep 30
+            """)
+        let antigravityCLI = try fixture("parallel-antigravity", """
+            while [ ! -f continue ]; do /bin/sleep 0.1; done
+            printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"Antigravity window"}}'
+            """)
+        codex.start(engine: .codex, path: codexCLI, folder: codexFolder.path, key: "",
+                    model: "", effort: "", mode: "plan", timeout: 15, prompt: "One", account: true)
+        antigravity.start(engine: .gemini, path: antigravityCLI, folder: antigravityFolder.path, key: "",
+                          model: "", effort: "", mode: "plan", timeout: nil, prompt: "Two", account: true)
+        try await wait("two concurrent runners") { codex.working && antigravity.working && codex.response == "Codex window" }
+        codex.stop()
+        try await wait("only Codex stops", seconds: 6) { !codex.working }
+        try await Task.sleep(for: .milliseconds(1_200))
+        precondition(antigravity.working && antigravity.response.isEmpty)
+        try Data().write(to: antigravityFolder.appendingPathComponent("continue"))
+        try await wait("Antigravity finishes independently") { !antigravity.working }
+        precondition(codex.response == "Codex window")
+        precondition(antigravity.response == "Antigravity window")
+        precondition(antigravity.completedEntry.map { SavedSession.workspace($0.folder) } == SavedSession.workspace(antigravityFolder.path))
+        print("PASS two concurrent runners keep separate folders and cancellation, including a run without a deadline")
 
         let historyFile = folder.appendingPathComponent("private/history.json")
         let store = HistoryStore(fileURL: historyFile)

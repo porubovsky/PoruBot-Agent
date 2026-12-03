@@ -45,7 +45,7 @@ static class CodexSessions
 
         try
         {
-            await Call("initialize", new { clientInfo = new { name = "porubot_agent", title = "Chernushka", version = "3.0.0" } });
+            await Call("initialize", new { clientInfo = new { name = "porubot_agent", title = "Chernushka", version = "3.0.1" } });
             await Send(new { method = "initialized" });
             var sessions = new List<SavedSession>();
             var ids = new HashSet<Guid>();
