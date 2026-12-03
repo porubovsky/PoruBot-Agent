@@ -98,6 +98,36 @@ struct RunnerChecks {
         precondition(runner.diagnostics.contains(tr("слишком длинная", "oversized")))
         print("PASS oversized output is bounded and later events still parse")
 
+        let codexFolder = folder.appendingPathComponent("codex")
+        let antigravityFolder = folder.appendingPathComponent("antigravity")
+        try files.createDirectory(at: codexFolder, withIntermediateDirectories: false)
+        try files.createDirectory(at: antigravityFolder, withIntermediateDirectories: false)
+        let codex = Runner()
+        let antigravity = Runner()
+        let codexCLI = try fixture("parallel-codex", """
+            printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Codex window"}}'
+            exec /bin/sleep 30
+            """)
+        let antigravityCLI = try fixture("parallel-antigravity", """
+            while [ ! -f continue ]; do /bin/sleep 0.1; done
+            printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"Antigravity window"}}'
+            """)
+        codex.start(engine: .codex, path: codexCLI, folder: codexFolder.path, key: "",
+                    model: "", effort: "", mode: "plan", timeout: 15, prompt: "One", account: true)
+        antigravity.start(engine: .gemini, path: antigravityCLI, folder: antigravityFolder.path, key: "",
+                          model: "", effort: "", mode: "plan", timeout: nil, prompt: "Two", account: true)
+        try await wait("two concurrent runners") { codex.working && antigravity.working && codex.response == "Codex window" }
+        codex.stop()
+        try await wait("only Codex stops", seconds: 6) { !codex.working }
+        try await Task.sleep(for: .milliseconds(1_200))
+        precondition(antigravity.working && antigravity.response.isEmpty)
+        try Data().write(to: antigravityFolder.appendingPathComponent("continue"))
+        try await wait("Antigravity finishes independently") { !antigravity.working }
+        precondition(codex.response == "Codex window")
+        precondition(antigravity.response == "Antigravity window")
+        precondition(antigravity.completedEntry.map { SavedSession.workspace($0.folder) } == SavedSession.workspace(antigravityFolder.path))
+        print("PASS two concurrent runners keep separate folders and cancellation, including a run without a deadline")
+
         let historyFile = folder.appendingPathComponent("private/history.json")
         let store = HistoryStore(fileURL: historyFile)
         let firstEntry = HistoryEntry(id: UUID(), timestamp: Date(), engine: "Codex", model: "",

@@ -31,12 +31,13 @@ enum ImageGeneration: Equatable {
         let output_image: Part?
     }
 
-    func generate(prompt: String, key: String, folder: URL, timeout: Int, reference: URL? = nil, session: URLSession = .shared) async throws -> URL {
+    func generate(prompt: String, key: String, folder: URL, timeout: Int?, reference: URL? = nil, session: URLSession = .shared) async throws -> URL {
         guard !key.isEmpty else { throw Failure(tr("Вставь API-ключ провайдера.", "Enter the provider's API key.")) }
         let edits = self == .openAI && reference != nil
         let endpoint = self == .google ? "https://generativelanguage.googleapis.com/v1beta/interactions"
             : "https://api.openai.com/v1/images/" + (edits ? "edits" : "generations")
-        var request = URLRequest(url: URL(string: endpoint)!, timeoutInterval: TimeInterval(timeout))
+        var request = URLRequest(url: URL(string: endpoint)!)
+        request.timeoutInterval = timeout.map(TimeInterval.init) ?? session.configuration.timeoutIntervalForResource
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let sample = try reference.map { try Self.readReference($0) }

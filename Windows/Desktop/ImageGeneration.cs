@@ -7,7 +7,7 @@ static class ImageGeneration
     private const string GoogleModel = "gemini-nano-banana-2.1";
     private const string OpenAIModel = "gpt-image-2.6-flare";
     public static string Name(Engine engine) => engine.Gemini ? "Nano Banana 2.1" : "GPT Image 2.6 Flare";
-    private static readonly HttpClient Http = new();
+    private static readonly HttpClient Http = new() { Timeout = Timeout.InfiniteTimeSpan };
 
     private sealed record ReferenceImage(byte[] Bytes, string Mime, string Extension);
 

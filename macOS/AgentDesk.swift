@@ -35,6 +35,7 @@ enum Profile: String, CaseIterable {
 
 struct Panel: View {
     @StateObject private var runner = Runner()
+    @Environment(\.openWindow) private var openWindow
     @AppStorage(AppLanguage.preference) private var interfaceLanguage = AppLanguage.current
     @State private var languageChanged = false
     @State private var showUpdates = false
@@ -48,10 +49,11 @@ struct Panel: View {
     @State private var showActivity = false
     @State private var repeatLast: (() -> Void)?
     @AppStorage("cliPath") private var cliPath = Runner.executable
-    @AppStorage("folder") private var folder = ""
-    @AppStorage("agentEngine") private var agentEngine =
-        Engine(rawValue: UserDefaults.standard.string(forKey: "selectedEngine") ?? "") ?? .gemini
-    @AppStorage("imageEngine") private var imageEngine = Engine.gemini
+    // New windows inherit the last choice, then keep their own working context.
+    @State private var folder = UserDefaults.standard.string(forKey: "folder") ?? ""
+    @State private var agentEngine = Engine(rawValue: UserDefaults.standard.string(forKey: "agentEngine")
+        ?? UserDefaults.standard.string(forKey: "selectedEngine") ?? "") ?? .gemini
+    @State private var imageEngine = Engine(rawValue: UserDefaults.standard.string(forKey: "imageEngine") ?? "") ?? .gemini
     private var engine: Engine { engineSelection.wrappedValue }
     private var engineSelection: Binding<Engine> { imageMode ? $imageEngine : $agentEngine }
     @State private var keys: [Engine: String] = [:]
@@ -59,9 +61,9 @@ struct Panel: View {
     @State private var changedKeys: Set<Engine> = []
     @State private var imageMode = false
     @AppStorage("useCLIAccount") private var legacyCLIAccount = false
-    @AppStorage("antigravityCLIAccount") private var antigravityCLIAccount: Bool?
-    @AppStorage("claudeCLIAccount") private var claudeCLIAccount: Bool?
-    @AppStorage("codexCLIAccount") private var codexCLIAccount = true
+    @State private var antigravityCLIAccount = UserDefaults.standard.object(forKey: "antigravityCLIAccount") as? Bool
+    @State private var claudeCLIAccount = UserDefaults.standard.object(forKey: "claudeCLIAccount") as? Bool
+    @State private var codexCLIAccount = UserDefaults.standard.object(forKey: "codexCLIAccount") as? Bool ?? true
     @State private var codexCatalog: CodexConnection.Catalog?
     @State private var codexCatalogFailed = false
     @State private var codexCatalogRevision = 0
@@ -324,18 +326,22 @@ struct Panel: View {
     private var engineContext: EngineContext {
         EngineContext(engine: engine, account: accountMode, image: imageMode)
     }
-    @AppStorage("engineRunSettings") private var storedRunSettings = Data()
-    private var settingsByEngine: [String: RunSettings] {
-        (try? JSONDecoder().decode([String: RunSettings].self, from: storedRunSettings)) ?? [:]
+    @State private var settingsByEngine: [String: RunSettings] = Panel.savedRunSettings()
+    private static func savedRunSettings() -> [String: RunSettings] {
+        guard let data = UserDefaults.standard.data(forKey: "engineRunSettings") else { return [:] }
+        return (try? JSONDecoder().decode([String: RunSettings].self, from: data)) ?? [:]
     }
     private var runSettings: Binding<RunSettings> {
         let context = engineContext
         let initial = RunSettings(model: context.account ? "" : (context.engine.presets.first ?? ""))
         return Binding(get: { settingsByEngine[context.settingsKey] ?? initial }, set: { value in
-            var settings = settingsByEngine
-            guard value != (settings[context.settingsKey] ?? initial) else { return }
-            settings[context.settingsKey] = value
-            if let encoded = try? JSONEncoder().encode(settings) { storedRunSettings = encoded }
+            guard value != (settingsByEngine[context.settingsKey] ?? initial) else { return }
+            settingsByEngine[context.settingsKey] = value
+            var defaults = Self.savedRunSettings()
+            defaults[context.settingsKey] = value
+            if let encoded = try? JSONEncoder().encode(defaults) {
+                UserDefaults.standard.set(encoded, forKey: "engineRunSettings")
+            }
         })
     }
     private var model: String {
@@ -347,9 +353,10 @@ struct Panel: View {
         nonmutating set { runSettings.effort.wrappedValue = newValue }
     }
     private var mode: String { runSettings.mode.wrappedValue }
-    @AppStorage("selectedProfile") private var profile = Profile.free
-    @AppStorage("agentTimeoutSeconds") private var timeout =
-        UserDefaults.standard.object(forKey: "runTimeout") as? Int ?? 180
+    @State private var profile = Profile(rawValue: UserDefaults.standard.string(forKey: "selectedProfile") ?? "") ?? .free
+    @State private var limitTime = false
+    @State private var timeout = UserDefaults.standard.object(forKey: "agentTimeoutSeconds") as? Int
+        ?? UserDefaults.standard.object(forKey: "runTimeout") as? Int ?? 180
     @State private var request = ""
     @State private var requestWidth: CGFloat = 460
     @State private var scope = ""
@@ -359,23 +366,27 @@ struct Panel: View {
     @AppStorage("taskPromptTemplates") private var savedPromptTemplates = Data()
     @State private var editedPrompt: String?
     @State private var showDiagnostics = false
-    @AppStorage("antigravityCommandText") private var commandText = ""
+    @State private var commandText = UserDefaults.standard.string(forKey: "antigravityCommandText") ?? ""
     @State private var showCommands = false
-    @AppStorage("antigravityAllCommands") private var allowAllCommands = false
-    @AppStorage("agentAllFoldersByEngine") private var storedFolderAccess = Data()
+    @State private var allowAllCommands = UserDefaults.standard.bool(forKey: "antigravityAllCommands")
+    @State private var folderAccessByEngine = Panel.savedFolderAccess()
     private var allFoldersEnabled: Bool {
         get { folderAccessByEngine[engine.rawValue] == true }
         nonmutating set {
-            var access = folderAccessByEngine
-            access[engine.rawValue] = newValue
-            if let encoded = try? JSONEncoder().encode(access) { storedFolderAccess = encoded }
+            folderAccessByEngine[engine.rawValue] = newValue
+            var defaults = Self.savedFolderAccess()
+            defaults[engine.rawValue] = newValue
+            if let encoded = try? JSONEncoder().encode(defaults) {
+                UserDefaults.standard.set(encoded, forKey: "agentAllFoldersByEngine")
+            }
         }
     }
-    private var folderAccessByEngine: [String: Bool] {
-        (try? JSONDecoder().decode([String: Bool].self, from: storedFolderAccess)) ?? [:]
+    private static func savedFolderAccess() -> [String: Bool] {
+        guard let data = UserDefaults.standard.data(forKey: "agentAllFoldersByEngine") else { return [:] }
+        return (try? JSONDecoder().decode([String: Bool].self, from: data)) ?? [:]
     }
     @State private var confirmAllFolders = false
-    @AppStorage("antigravityOutsideSandbox") private var outsideSandboxEnabled = false
+    @State private var outsideSandboxEnabled = UserDefaults.standard.bool(forKey: "antigravityOutsideSandbox")
     @State private var confirmOutsideSandbox = false
     private var activeCommands: [String]? { Engine.commandPrefixes(commandText) }
 
@@ -528,7 +539,7 @@ struct Panel: View {
             let imagePrompt = prompt ?? ""
             let imageFolder = folder
             let reference = imageReference
-            let limit = timeout
+            let limit = limitTime ? timeout : nil
             let chosen = engine
             let codex = codexAccountMode ? codexExecutable : nil
             if codexAccountMode && codex == nil { return }
@@ -562,7 +573,7 @@ struct Panel: View {
         let workingFolder = folder
         let selectedMode = mode
         let account = accountMode
-        let limit = timeout
+        let limit = limitTime ? timeout : nil
         let selectedEffort = (chosen == .gemini && (exactID != nil || name.isEmpty))
             || !reasoningEfforts.contains(effort) ? "" : effort
         let selectedModel = chosen == .gemini ? exactID ?? name
@@ -716,7 +727,7 @@ struct Panel: View {
         }.disabled(runner.working || (folder.isEmpty && engine != .codex))
     }
 
-    var body: some View {
+    private var workspace: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
                 Image(nsImage: NSApplication.shared.applicationIconImage)
@@ -747,6 +758,10 @@ struct Panel: View {
                     .foregroundStyle(.secondary).lineLimit(2)
                     .padding(.horizontal, 12).padding(.vertical, 7)
                     .background(.thinMaterial, in: Capsule())
+                Button { openWindow(id: "agent") } label: {
+                    Label(tr("Новое окно", "New window"), systemImage: "macwindow.badge.plus")
+                }
+                .help(tr("Открыть отдельное окно для другой задачи", "Open a separate window for another task"))
                 Button { showRunHistory = true } label: {
                     Label(tr("История", "History"), systemImage: "clock.arrow.circlepath")
                 }.disabled(runner.working)
@@ -843,50 +858,53 @@ struct Panel: View {
                     } label: { section(tr("Подключение", "Connection"), icon: "key") }
                     GroupBox {
                         VStack(alignment: .leading, spacing: 9) {
-                            HStack {
-                                if engine == .gemini {
-                                    Button(tr("Загрузить модели", "Load models")) { launch(nil) }
-                                        .disabled(!accountMode && key.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                                }
-                                if engine != .gemini && !engine.presets.isEmpty {
-                                    Menu(tr("Модели", "Models")) {
-                                        ForEach(engine.presets, id: \.self) { item in
-                                            Button(item) { model = item }
+                            Group {
+                                HStack {
+                                    if engine == .gemini {
+                                        Button(tr("Загрузить модели", "Load models")) { launch(nil) }
+                                            .disabled(!accountMode && key.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    }
+                                    if engine != .gemini && !engine.presets.isEmpty {
+                                        Menu(tr("Модели", "Models")) {
+                                            ForEach(engine.presets, id: \.self) { item in
+                                                Button(item) { model = item }
+                                            }
+                                        }
+                                    } else if !runner.models.isEmpty {
+                                        Menu(tr("Выбрать", "Choose")) {
+                                            ForEach(runner.models, id: \.self) { option in
+                                                Button(option.label) { model = option.name; effort = option.effort }
+                                            }
                                         }
                                     }
-                                } else if !runner.models.isEmpty {
-                                    Menu(tr("Выбрать", "Choose")) {
-                                        ForEach(runner.models, id: \.self) { option in
-                                            Button(option.label) { model = option.name; effort = option.effort }
-                                        }
-                                    }
                                 }
-                            }
-                            if codexAccountMode {
-                                Picker(tr("Модель", "Model"), selection: runSettings.model) {
+                                if codexAccountMode {
+                                    Picker(tr("Модель", "Model"), selection: runSettings.model) {
+                                        Text(tr("По умолчанию", "Default")).tag("")
+                                        ForEach(codexModels) { model in Text(model.displayName).tag(model.id) }
+                                    }
+                                    .disabled(codexModels.isEmpty)
+                                } else {
+                                    TextField(tr("Имя или ID модели", "Model name or ID"), text: runSettings.model)
+                                }
+                                Picker(tr("Уровень размышлений", "Thinking level"), selection: runSettings.effort) {
                                     Text(tr("По умолчанию", "Default")).tag("")
-                                    ForEach(codexModels) { model in Text(model.displayName).tag(model.id) }
+                                    ForEach(reasoningEfforts, id: \.self) {
+                                        Text(reasoningEffortLabel($0)).tag($0)
+                                    }
                                 }
-                                .disabled(codexModels.isEmpty)
-                            } else {
-                                TextField(tr("Имя или ID модели", "Model name or ID"), text: runSettings.model)
-                            }
-                            Picker(tr("Уровень размышлений", "Thinking level"), selection: runSettings.effort) {
-                                Text(tr("По умолчанию", "Default")).tag("")
-                                ForEach(reasoningEfforts, id: \.self) {
-                                    Text(reasoningEffortLabel($0)).tag($0)
+                                Picker(tr("Режим CLI", "CLI mode"), selection: runSettings.mode) {
+                                    if engine == .gemini { Text(tr("Авто в песочнице", "Automatic in sandbox")).tag("auto") }
+                                    Text(tr("Правки файлов", "Edit files")).tag("accept-edits")
+                                    Text(tr("План", "Plan")).tag("plan")
                                 }
+                            }.disabled(imageMode)
+                            Toggle(tr("Ограничить время задачи", "Limit task time"), isOn: $limitTime)
+                            if limitTime {
+                                Stepper(tr("Лимит: \(timeout) с", "Limit: \(timeout)s"), value: $timeout, in: 30...900, step: 30)
                             }
-                            Picker(tr("Режим CLI", "CLI mode"), selection: runSettings.mode) {
-                                if engine == .gemini { Text(tr("Авто в песочнице", "Automatic in sandbox")).tag("auto") }
-                                Text(tr("Правки файлов", "Edit files")).tag("accept-edits")
-                                Text(tr("План", "Plan")).tag("plan")
-                            }
-                            Stepper(tr("Время: \(timeout) с", "Time: \(timeout)s"), value: $timeout, in: 30...900, step: 30)
                         }.padding(5)
                     } label: { section(tr("Запуск", "Run settings"), icon: "slider.horizontal.3") }
-                    .disabled(imageMode)
-                    .opacity(imageMode ? 0.65 : 1)
                     if !imageMode { accessControls }
                     }
                     .padding(.trailing, 8)
@@ -1062,7 +1080,13 @@ struct Panel: View {
                 }
             }
         }.padding(18).frame(minWidth: 860, minHeight: 690)
+            .background(WindowCloseObserver { runner.stop() })
             .tint(accent)
+    }
+
+    var body: some View {
+        workspace
+            .background { windowPreferences }
             .task(id: engine) { @MainActor in
                 await Task.yield()
                 guard !Task.isCancelled, !accountMode else { return }
@@ -1074,7 +1098,8 @@ struct Panel: View {
             }
             .onChange(of: key.wrappedValue) { _ in queueKeySave() }
             .onChange(of: rememberAPIKeys) { if $0 { saveCurrentKey() } else { keySaveDebounce?.cancel() } }
-            .onChange(of: folder) { _ in
+            .onChange(of: folder) { value in
+                UserDefaults.standard.set(value, forKey: "folder")
                 if selectedSessionID.isEmpty { selectedSession = nil }
                 repeatLast = nil
             }
@@ -1211,7 +1236,10 @@ struct Panel: View {
                 }.padding(20).frame(width: 500, height: 270)
             }
             .onChange(of: generatedPrompt) { _ in editedPrompt = nil }
-            .onChange(of: profile) { _ in editedPrompt = nil }
+            .onChange(of: profile) {
+                UserDefaults.standard.set($0.rawValue, forKey: "selectedProfile")
+                editedPrompt = nil
+            }
             .onChange(of: imageMode) { _ in editedPrompt = nil }
             .sheet(isPresented: $preview) {
                 VStack(alignment: .leading, spacing: 12) {
@@ -1232,6 +1260,34 @@ struct Panel: View {
                     }
                 }.padding(20).frame(minWidth: 580, minHeight: 360)
             }
+    }
+
+    private var windowPreferences: some View {
+        ZStack {
+            enginePreferences
+            accessPreferences
+        }
+    }
+
+    private var enginePreferences: some View {
+        Color.clear
+            .onChange(of: agentEngine) { UserDefaults.standard.set($0.rawValue, forKey: "agentEngine") }
+            .onChange(of: imageEngine) { UserDefaults.standard.set($0.rawValue, forKey: "imageEngine") }
+            .onChange(of: antigravityCLIAccount) {
+                UserDefaults.standard.set($0 as Any?, forKey: "antigravityCLIAccount")
+            }
+            .onChange(of: claudeCLIAccount) {
+                UserDefaults.standard.set($0 as Any?, forKey: "claudeCLIAccount")
+            }
+            .onChange(of: codexCLIAccount) { UserDefaults.standard.set($0, forKey: "codexCLIAccount") }
+    }
+
+    private var accessPreferences: some View {
+        Color.clear
+            .onChange(of: timeout) { UserDefaults.standard.set($0, forKey: "agentTimeoutSeconds") }
+            .onChange(of: commandText) { UserDefaults.standard.set($0, forKey: "antigravityCommandText") }
+            .onChange(of: allowAllCommands) { UserDefaults.standard.set($0, forKey: "antigravityAllCommands") }
+            .onChange(of: outsideSandboxEnabled) { UserDefaults.standard.set($0, forKey: "antigravityOutsideSandbox") }
     }
 
     private func metric(_ label: String, _ value: Int?) -> some View {
@@ -1262,9 +1318,39 @@ struct Panel: View {
     }
 }
 
+/// Follow the actual window close so switching tabs does not interrupt a run.
+private struct WindowCloseObserver: NSViewRepresentable {
+    let onClose: () -> Void
+
+    func makeNSView(context: Context) -> ObserverView { ObserverView() }
+
+    func updateNSView(_ view: ObserverView, context: Context) {
+        view.onClose = onClose
+    }
+
+    final class ObserverView: NSView {
+        var onClose: (() -> Void)?
+        private var observation: NSObjectProtocol?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let observation { NotificationCenter.default.removeObserver(observation) }
+            observation = window.map { window in
+                NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) {
+                    [weak self] _ in MainActor.assumeIsolated { self?.onClose?() }
+                }
+            }
+        }
+
+        deinit {
+            if let observation { NotificationCenter.default.removeObserver(observation) }
+        }
+    }
+}
+
 @main
 struct AgentDesk: App {
     var body: some Scene {
-        WindowGroup("Chernushka") { Panel() }
+        WindowGroup("Chernushka", id: "agent") { Panel() }
     }
 }

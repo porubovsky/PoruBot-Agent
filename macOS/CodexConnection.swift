@@ -97,7 +97,7 @@ enum CodexConnection {
         }
     }
 
-    static func generateImage(executable: String, prompt: String, folder: URL, timeout: Int, reference: URL?) async throws -> URL {
+    static func generateImage(executable: String, prompt: String, folder: URL, timeout: Int?, reference: URL?) async throws -> URL {
         let process = makeServer(executable, arguments: ["--enable", "image_generation", "--disable", "shell_tool"])
         let worker = Task.detached {
             let files = FileManager.default
@@ -164,18 +164,18 @@ enum CodexConnection {
         makeProcess(executable, arguments: ["app-server", "-c", #"model_provider="openai""#] + arguments)
     }
 
-    private static func withServer<T>(_ process: Process, timeout seconds: Int = 25, body: (Server) throws -> T) throws -> T {
+    private static func withServer<T>(_ process: Process, timeout seconds: Int? = 25, body: (Server) throws -> T) throws -> T {
         let input = Pipe()
         let output = Pipe()
         process.standardInput = input
         process.standardOutput = output
         try Task.checkCancellation()
         try process.run()
-        let timeout = terminateAfter(seconds, process: process)
+        let timeout = seconds.map { terminateAfter($0, process: process) }
         let writer = input.fileHandleForWriting
         _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
         defer {
-            timeout.cancel()
+            timeout?.cancel()
             try? writer.close()
             if process.isRunning { process.terminate() }
         }
