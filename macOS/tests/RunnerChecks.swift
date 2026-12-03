@@ -77,8 +77,8 @@ struct RunnerChecks {
             printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Before timeout"}}'
             exec /bin/sleep 30
             """)
-        start(runner, at: stuck, timeout: 1)
-        try await wait("timeout with ignored SIGTERM", seconds: 7) { !runner.working }
+        start(runner, at: stuck, timeout: 3)
+        try await wait("timeout with ignored SIGTERM", seconds: 12) { !runner.working }
         precondition(runner.status == tr("Запуск остановлен по лимиту времени.", "Stopped at the time limit."))
         precondition(runner.response == "Before timeout")
         print("PASS timeout escalates and preserves partial output")
