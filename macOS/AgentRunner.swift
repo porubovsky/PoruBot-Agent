@@ -190,7 +190,7 @@ final class Runner: ObservableObject {
     private var processGroup: pid_t?
     private var stopMessage: String?
 
-    func clearResult() {
+    func clearResult(preserveModels: Bool = false) {
         pricingJob?.cancel()
         status = tr("Готово к запуску", "Ready")
         response = ""
@@ -203,11 +203,11 @@ final class Runner: ObservableObject {
         activity = []
         generatedImage = nil
         finishedSession = nil
-        models = []
+        if !preserveModels { models = [] }
     }
 
     func restore(_ entry: HistoryEntry) {
-        clearResult()
+        clearResult(preserveModels: true)
         status = entry.status
         response = entry.response
         thinking = entry.thinking
@@ -218,7 +218,7 @@ final class Runner: ObservableObject {
     }
 
     func showConversation(_ conversation: CodexConnection.Conversation) {
-        clearResult()
+        clearResult(preserveModels: true)
         response = conversation.response
         thinking = conversation.thinking
     }
