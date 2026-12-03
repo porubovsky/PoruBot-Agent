@@ -2,8 +2,6 @@
 
 <h1 align="center">Chernushka</h1>
 
-<p align="center">Formerly PoruBot Agent</p>
-
 <p align="center"><a href="README.md">Русский</a> · <strong>English</strong></p>
 
 <p align="center">Run agents for code, spreadsheets, and files from one window.<br>Choose a folder, describe the task, and run an agent with your own API key.</p>
@@ -15,7 +13,7 @@
 ## Getting started
 
 1. Download a build from the release page. On **macOS 13+ (Intel and Apple Silicon)**, open the DMG and drag Chernushka to Applications. On **Windows 10/11 x64**, extract the ZIP and open `Chernushka.exe`.
-2. Choose an engine, enter your API key, and select a working folder. If the CLI is missing, PoruBot downloads and runs the provider's official installer.
+2. Choose an engine, enter your API key, and select a working folder. If the CLI is missing, Chernushka downloads and runs the provider's official installer.
 3. Describe a task, such as “Look at the sales spreadsheet and find the busiest day.” Choose a model and thinking level or use the defaults.
 
 | Engine | API key |
