@@ -53,7 +53,7 @@ enum Engine: String, CaseIterable {
         switch self {
         case .gemini: return []
         case .claude: return ["sonnet", "haiku", "opus"]
-        case .codex: return ["gpt-5.4-mini", "gpt-5.4"]
+        case .codex: return []
         case .router: return ["~anthropic/claude-sonnet-latest", "~anthropic/claude-haiku-latest", "~anthropic/claude-opus-latest"]
         }
     }

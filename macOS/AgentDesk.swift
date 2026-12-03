@@ -33,506 +33,127 @@ enum Profile: String, CaseIterable {
     }
 }
 
-struct Usage: Decodable {
-    var input_tokens: Int?
-    var output_tokens: Int?
-    var thinking_tokens: Int?
-    var cache_read_tokens: Int?
-    var total_tokens: Int?
-    var cached_input_tokens: Int?
-    var cache_read_input_tokens: Int?
-}
-
-private struct ModelTokenUsage: Decodable {
-    let inputTokens: Int
-    let outputTokens: Int
-    let cacheReadInputTokens: Int
-    let cacheCreationInputTokens: Int
-}
-
-private enum RouterPricing {
-    struct UsageBreakdown: Decodable {
-        let modelUsage: [String: ModelTokenUsage]?
-    }
-
-    struct Catalog: Decodable {
-        struct Model: Decodable {
-            let id: String
-            let pricing: [String: String]
-        }
-        let data: [Model]
-    }
-
-    static func estimate(_ usage: [String: ModelTokenUsage]) async -> Double? {
-        guard !usage.isEmpty, usage.keys.allSatisfy({ $0.contains("/") && !$0.contains("~") }) else { return nil }
-        let url = URL(string: "https://openrouter.ai/api/v1/models")!
-        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let catalog = try? JSONDecoder().decode(Catalog.self, from: data) else { return nil }
-        return total(for: usage, in: catalog)
-    }
-
-    static func total(for usage: [String: ModelTokenUsage], in catalog: Catalog) -> Double? {
-        var total = 0.0
-        for (id, tokens) in usage {
-            guard let pricing = catalog.data.first(where: { $0.id == id })?.pricing else { return nil }
-            for (category, count) in [("prompt", tokens.inputTokens), ("completion", tokens.outputTokens),
-                                      ("input_cache_read", tokens.cacheReadInputTokens),
-                                      ("input_cache_write", tokens.cacheCreationInputTokens)] {
-                guard count >= 0 else { return nil }
-                if count == 0 { continue }
-                guard let rate = pricing[category].flatMap(Double.init), rate.isFinite, rate >= 0 else { return nil }
-                total += Double(count) * rate
-            }
-        }
-        return total
-    }
-}
-
-private struct Result: Decodable {
-    var is_error: Bool?
-    var result: String?
-    var total_cost_usd: Double?
-    var errors: [String]?
-    var status: String?
-    var response: String?
-    var error: String?
-    var conversation_id: String?
-    var usage: Usage?
-}
-
-struct CodexEvent: Decodable {
-    struct Item: Decodable { var type: String; var text: String? }
-    struct Failure: Decodable { var message: String? }
-    var type: String
-    var thread_id: String?
-    var item: Item?
-    var usage: Usage?
-    var error: Failure?
-    var message: String?
-}
-
-private struct Event: Decodable {
-    struct Step: Decodable {
-        var tool_name: String?
-        var step_type: String?
-    }
-    var conversation_id: String?
-    var step_update: Step?
-    var result: Result?
-    var event: String?
-}
-
-enum AgentActivity {
-    static func describe(_ raw: String) -> String? {
-        switch raw.lowercased() {
-        case "read", "view_file", "view_file_outline", "list_dir", "glob", "grep", "grep_search", "find_by_name":
-            return tr("Читаю файлы…", "Reading files…")
-        case "edit", "write", "multiedit", "file_change", "write_to_file", "replace_file_content",
-             "multi_replace_file_content":
-            return tr("Обновляю файлы…", "Updating files…")
-        case "bash", "powershell", "run_command", "command_execution", "command_status":
-            return tr("Выполняю команду…", "Running a command…")
-        case "websearch", "web_search", "search_web", "webfetch", "read_url_content":
-            return tr("Ищу информацию…", "Searching…")
-        case "mcp_tool_call", "call_mcp_tool", "tool_call":
-            return tr("Использую инструмент…", "Using a tool…")
-        case "reasoning", "thinking", "planner_response", "user_input":
-            return tr("Анализирую задачу…", "Analyzing the task…")
-        case "agent_message", "agent_response", "text":
-            return tr("Готовлю ответ…", "Preparing the answer…")
-        default:
-            return nil
-        }
-    }
-}
-
-struct ModelChoice: Hashable {
-    let name: String
-    let effort: String
-    let id: String?
-    var label: String { effort.isEmpty ? name : "\(name) · \(effort)" }
-
-    static func catalog(_ output: String) -> [Self] {
-        let expression = /(?i)^(.+?)\s+\((low|medium|high|xhigh|max|minimal)\)$/
-        var entries: [Self] = []
-        for line in output.split(whereSeparator: \.isNewline) {
-            let columns = line.split(separator: "\t", maxSplits: 1)
-            let id = columns.count == 2 ? String(columns[0]) : nil
-            let name = (columns.last ?? line).trimmingCharacters(in: .whitespaces)
-                .replacingOccurrences(of: #"^[-*•]\s+"#, with: "", options: .regularExpression)
-            if let match = name.wholeMatch(of: expression) {
-                entries.append(Self(name: String(match.1), effort: match.2.lowercased(), id: id))
-            } else if name.hasPrefix("Gemini ") || name.hasPrefix("gemini-") {
-                entries.append(Self(name: name, effort: "", id: id))
-            }
-        }
-        var seen = Set<Self>()
-        return entries.filter { seen.insert($0).inserted }
-    }
-}
-
-struct SavedSession: Codable, Equatable {
-    let id: String
-    let engine: String
-    let folder: String
-    let title: String
-
-    static func workspace(_ path: String) -> String {
-        URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL.path
-    }
-}
-
-@MainActor
-final class Runner: ObservableObject {
-    @Published var working = false
-    @Published private(set) var startedAt: Date?
-    @Published var status = tr("Готово к запуску", "Ready")
-    struct ActivityEntry: Identifiable {
-        let id = UUID()
-        let elapsed: Int
-        let message: String
-    }
-    @Published private(set) var activity: [ActivityEntry] = []
-
-    private func recordActivity(_ message: String, since start: Date) {
-        guard activity.last?.message != message else { return }
-        if activity.count >= 100 { activity.removeFirst() }
-        activity.append(ActivityEntry(elapsed: max(0, Int(Date().timeIntervalSince(start))), message: message))
-    }
-    @Published var response = ""
-    @Published var diagnostics = ""
-    @Published var usage: Usage?
-    @Published var reportedCost: Double?
-    @Published private(set) var costFromRouter = false
-    private var pricingJob: Task<Void, Never>?
-    @Published var models: [ModelChoice] = []
-    @Published private(set) var finishedSession: SavedSession?
-    @Published var generatedImage: URL?
-    private var imageJob: Task<Void, Never>?
-    private var process: Process?
-    private var processGroup: pid_t?
-    private var stopMessage: String?
-
-    static let executable = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".local/bin/agy").path
-
-    func generateImage(using provider: ImageGeneration, prompt: String, key: String, folder: String, timeout: Int, reference: URL?) {
-        guard !working else { return }
-        var directory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: folder, isDirectory: &directory), directory.boolValue else {
-            status = tr("Рабочая папка недоступна.", "The working folder is unavailable.")
-            return
-        }
-        working = true
-        let start = Date()
-        startedAt = start
-        response = ""
-        diagnostics = ""
-        usage = nil
-        pricingJob?.cancel()
-        reportedCost = nil
-        costFromRouter = false
-        generatedImage = nil
-        status = tr("\(provider.name) создаёт картинку…", "\(provider.name) is generating an image…")
-        activity = []
-        recordActivity(status, since: start)
-        imageJob = Task {
-            defer {
-                recordActivity(status, since: start)
-                working = false
-                startedAt = nil
-                imageJob = nil
-            }
-            do {
-                generatedImage = try await provider.generate(prompt: prompt, key: key,
-                    folder: URL(fileURLWithPath: folder), timeout: timeout, reference: reference)
-                status = tr("Картинка готова", "Image ready")
-            } catch {
-                status = Task.isCancelled ? tr("Генерация остановлена.", "Image generation stopped.") : tr("Не удалось создать картинку.", "Could not generate the image.")
-                if !Task.isCancelled { diagnostics = error.localizedDescription }
-            }
-        }
-    }
-
-    func install(_ engine: Engine, finished: @escaping () -> Void) {
-        guard !working else { return }
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/bin/sh")
-        task.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-        task.arguments = ["-c",
-            #"set -eu; file="$(/usr/bin/mktemp)"; trap '/bin/rm -f "$file"' EXIT; /usr/bin/curl -fsSL --proto '=https' --proto-redir '=https' "$1" -o "$file"; "$2" "$file""#,
-            "porubot-install", engine.installer.url, engine.installer.shell]
-        var environment = ["HOME": Engine.home, "PATH": Engine.searchPath, "CODEX_NON_INTERACTIVE": "1"]
-        if let temp = Engine.inherited["TMPDIR"] { environment["TMPDIR"] = temp }
-        task.environment = environment
-        run(task, engine: engine, key: "", prompt: nil, timeout: 300, installerCompletion: finished)
-    }
-
-    func start(engine: Engine, path: String, folder: String, key: String, model: String,
-               effort: String, mode: String, timeout: Int, prompt: String?, commands: [String] = [], allFolders: Bool = false, outsideSandbox: Bool = false, sessionID: String? = nil, account: Bool = false) {
-        guard !working else { return }
-        let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard account || !key.isEmpty else { status = tr("Вставь ключ ", "Enter the key for ") + engine.keyName + "."; return }
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: path)
-        if prompt != nil {
-            var directory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: folder, isDirectory: &directory), directory.boolValue else {
-                status = tr("Рабочая папка недоступна.", "The working folder is unavailable."); return
-            }
-            task.currentDirectoryURL = URL(fileURLWithPath: folder)
-        }
-        task.environment = engine.environment(key: key, account: account)
-        task.arguments = engine.arguments(model: model, effort: effort, mode: mode, catalog: prompt == nil, commands: commands, allFolders: allFolders, outsideSandbox: outsideSandbox, sessionID: sessionID, account: account)
-        run(task, engine: engine, key: key, prompt: prompt, timeout: prompt == nil ? 25 : timeout)
-    }
-
-    private func run(_ task: Process, engine: Engine, key: String, prompt: String?, timeout: Int,
-                     installerCompletion: (() -> Void)? = nil) {
-        let installing = installerCompletion != nil
-        let output = Pipe()
-        let input = Pipe()
-        task.standardOutput = output
-        task.standardError = output
-        task.standardInput = input
-        do {
-            try task.run()
-        } catch {
-            status = error.localizedDescription
-            return
-        }
-
-        process = task
-        let pid = task.processIdentifier
-        processGroup = getpgid(pid) == pid ? pid : nil
-        working = true
-        let start = Date()
-        startedAt = start
-        stopMessage = nil
-        response = ""
-        diagnostics = ""
-        usage = nil
-        pricingJob?.cancel()
-        reportedCost = nil
-        costFromRouter = false
-        generatedImage = nil
-        finishedSession = nil
-        status = installing ? tr("Устанавливаю \(engine.binary)…", "Installing \(engine.binary)…") : prompt == nil ? tr("Читаю каталог CLI…", "Reading the CLI catalog…") : tr("Запускаю агента…", "Starting the agent…")
-
-        if prompt != nil {
-            activity = []
-            recordActivity(status, since: start)
-        }
-        let reader = output.fileHandleForReading
-        let writer = input.fileHandleForWriting
-        DispatchQueue.global(qos: .userInitiated).async {
-            if let prompt, engine != .gemini {
-                try? writer.write(contentsOf: Data(prompt.utf8))
-            } else if let prompt,
-               var payload = try? JSONSerialization.data(withJSONObject: [
-                   "event": "user", "message": ["content": prompt]
-               ]) {
-                payload.append(10)
-                try? writer.write(contentsOf: payload)
-            }
-            try? writer.close()
-        }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            var pending = Data()
-            var catalog = ""
-            var result: Result?
-            var notes: [String] = []
-            var partialResponse = ""
-            var routerUsage: [String: ModelTokenUsage]?
-            var codexResponse = ""
-            var codexUsage: Usage?
-            var codexError: String?
-            var sessionID: String?
-            var phase: String?
-
-            func report(_ next: String?) {
-                guard let next, next != phase else { return }
-                phase = next
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.process === task, self.stopMessage == nil else { return }
-                    self.status = next
-                    if prompt != nil { self.recordActivity(next, since: start) }
-                }
-            }
-
-            func accept(_ bytes: Data) {
-                let raw = String(decoding: bytes, as: UTF8.self)
-                let line = key.isEmpty ? raw : raw.replacingOccurrences(of: key, with: tr("[ключ скрыт]", "[key redacted]"))
-                if prompt == nil {
-                    if catalog.count < 100_000 { catalog += line + "\n" }
-                } else if engine == .gemini, let event = try? JSONDecoder().decode(Event.self, from: Data(line.utf8)), event.event != nil {
-                    if let final = event.result { result = final }
-                    if let id = event.result?.conversation_id ?? event.conversation_id, !id.isEmpty { sessionID = id }
-                    if event.event == "init" { report(tr("Сессия запущена…", "Session started…")) }
-                    if let step = event.step_update {
-                        report(AgentActivity.describe(step.tool_name ?? step.step_type ?? ""))
-                    }
-                } else if engine == .codex, let event = try? JSONDecoder().decode(CodexEvent.self, from: Data(line.utf8)) {
-                    if event.type == "thread.started", let id = event.thread_id { sessionID = id }
-                    if event.type == "turn.started" { report(tr("Анализирую задачу…", "Analyzing the task…")) }
-                    if event.type == "item.started", let item = event.item { report(AgentActivity.describe(item.type)) }
-                    if event.type == "item.completed", event.item?.type == "agent_message" {
-                        codexResponse = event.item?.text ?? codexResponse
-                    }
-                    if event.type == "turn.completed" { codexUsage = event.usage }
-                    if event.type == "turn.failed" { codexError = event.error?.message ?? tr("Codex завершил задачу с ошибкой.", "Codex could not complete the task.") }
-                    if event.type == "error", let message = event.message, notes.count < 80 {
-                        notes.append(String(message.prefix(1200)))
-                    }
-                } else if let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                          let type = object["type"] as? String, engine == .claude || engine == .router {
-                    if type == "result" {
-                        let data = Data(line.utf8)
-                        result = try? JSONDecoder().decode(Result.self, from: data)
-                        if engine == .router {
-                            routerUsage = (try? JSONDecoder().decode(RouterPricing.UsageBreakdown.self, from: data))?.modelUsage
-                        }
-                    }
-                    if type == "system", object["subtype"] as? String == "init" { report(tr("Сессия запущена…", "Session started…")) }
-                    if type == "assistant", let message = object["message"] as? [String: Any],
-                       let blocks = message["content"] as? [[String: Any]] {
-                        let tool = blocks.first { $0["type"] as? String == "tool_use" }
-                        let activity = tool?["name"] as? String ?? blocks.first?["type"] as? String ?? ""
-                        report(AgentActivity.describe(activity))
-                        let fragments = blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }
-                        if !fragments.isEmpty { partialResponse = fragments.joined(separator: "\n") }
-                    }
-                } else if !line.isEmpty && notes.count < 80 {
-                    notes.append(String(line.prefix(1200)))
-                }
-            }
-
-            while case let chunk = reader.availableData, !chunk.isEmpty {
-                pending.append(chunk)
-                while let newline = pending.firstIndex(of: 10) {
-                    accept(Data(pending.prefix(upTo: newline)))
-                    pending.removeSubrange(...newline)
-                }
-            }
-            if !pending.isEmpty { accept(pending) }
-            task.waitUntilExit()
-            let code = task.terminationStatus
-            let final = result
-            let openAIResponse = codexResponse
-            let partial = partialResponse
-            let pricedUsage = routerUsage
-            let openAIUsage = codexUsage
-            let openAIError = codexError
-            let log = notes.joined(separator: "\n")
-            let collected = catalog
-            let completedID = sessionID
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.process === task else { return }
-                self.working = false
-                self.startedAt = nil
-                self.process = nil
-                self.processGroup = nil
-                if installing {
-                    self.diagnostics = collected
-                    if let stopped = self.stopMessage {
-                        self.status = stopped
-                    } else if code == 0 {
-                        self.status = tr("Установка завершена", "Installation complete")
-                        installerCompletion?()
-                    } else {
-                        self.status = tr("Установка завершилась с ошибкой (код \(code)).", "Installation failed (code \(code)).")
-                    }
-                } else if prompt == nil {
-                    let choices = ModelChoice.catalog(collected)
-                    if code == 0 { self.models = choices }
-                    self.diagnostics = collected
-                    if let stopMessage = self.stopMessage {
-                        self.status = stopMessage
-                    } else {
-                        self.status = code == 0 && !choices.isEmpty
-                            ? tr("Каталог обновлён · \(choices.count) вариантов", "Catalog updated · \(choices.count) options")
-                            : tr("Каталог не получен. Можно ввести модель вручную.", "Could not load the catalog. Enter the model manually.")
-                    }
-                } else {
-                    self.response = engine == .codex ? openAIResponse : (final?.response ?? final?.result ?? partial)
-                    self.usage = engine == .codex ? openAIUsage : final?.usage
-                    self.reportedCost = engine == .claude ? final?.total_cost_usd : nil
-                    self.costFromRouter = engine == .router
-                    if engine == .router, let modelUsage = pricedUsage {
-                        self.pricingJob = Task { [weak self] in
-                            let estimate = await RouterPricing.estimate(modelUsage)
-                            if !Task.isCancelled { self?.reportedCost = estimate }
-                        }
-                    }
-                    self.diagnostics = [openAIError, final?.error, final?.errors?.joined(separator: "\n"), log].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
-                    if let stopMessage = self.stopMessage {
-                        self.status = stopMessage
-                    } else {
-                        let valid = engine == .codex ? openAIUsage != nil && openAIError == nil
-                            : engine == .gemini ? final?.status == "SUCCESS" : final?.is_error == false
-                        let diagnostic = self.diagnostics.lowercased()
-                        if engine == .gemini && diagnostic.contains("no output produced")
-                            && diagnostic.contains("unsandboxed") {
-                            self.status = tr("Antigravity запросил команду вне песочницы", "Antigravity requested a command outside the sandbox")
-                        } else if engine == .gemini && diagnostic.contains("no output produced")
-                            && diagnostic.contains("command") && diagnostic.contains("permission") {
-                            self.status = tr("Antigravity отклонил команду", "Antigravity denied the command")
-                        } else {
-                            if code == 0 && valid, let id = completedID, UUID(uuidString: id) != nil,
-                               let directory = task.currentDirectoryURL, let prompt {
-                                let firstLine = prompt.split(whereSeparator: \.isNewline).first.map(String.init) ?? tr("Разговор", "Conversation")
-                                let safeTitle = key.isEmpty ? firstLine : firstLine.replacingOccurrences(of: key, with: tr("[ключ скрыт]", "[key redacted]"))
-                                self.finishedSession = SavedSession(id: id, engine: engine.rawValue,
-                                    folder: SavedSession.workspace(directory.path), title: String(safeTitle.prefix(84)))
-                            }
-                            self.status = code == 0 && valid ? tr("Завершено", "Done") : tr("CLI завершился без успешного результата (код \(code)).", "CLI exited without a successful result (code \(code)).")
-                        }
-                    }
-                    self.recordActivity(self.status, since: start)
-                }
-            }
-        }
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(timeout)) { [weak self, weak task] in
-            guard let self, let task, self.process === task, self.stopMessage == nil else { return }
-            self.stop(reason: tr("Запуск остановлен по лимиту времени.", "Stopped at the time limit."))
-        }
-    }
-
-    func stop(reason: String = tr("Запуск остановлен.", "Run stopped.")) {
-        if let imageJob { imageJob.cancel(); return }
-        guard let process, stopMessage == nil else { return }
-        stopMessage = reason
-        status = tr("Останавливаю CLI…", "Stopping CLI…")
-        let pid = process.processIdentifier
-        let group = processGroup
-        if let group { kill(-group, SIGTERM) }
-        else if process.isRunning { process.terminate() }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak process] in
-            if let group { kill(-group, SIGKILL) }
-            else if process?.isRunning == true { kill(pid, SIGKILL) }
-        }
-    }
-}
-
 struct Panel: View {
     @StateObject private var runner = Runner()
     @AppStorage(AppLanguage.preference) private var interfaceLanguage = AppLanguage.current
     @State private var languageChanged = false
+    @State private var showUpdates = false
+    @State private var showRunHistory = false
+    @State private var browseCodexAfterHistory = false
+    @State private var pendingRestore: HistoryEntry?
+    @State private var pendingCodexSession: CodexConnection.Session?
+    @State private var conversationLoad: Task<Void, Never>?
+    @State private var showThinking = false
+    @ObservedObject private var history = HistoryStore.shared
     @State private var showActivity = false
     @State private var repeatLast: (() -> Void)?
     @AppStorage("cliPath") private var cliPath = Runner.executable
     @AppStorage("folder") private var folder = ""
-    @State private var engine = Engine.gemini
+    @AppStorage("agentEngine") private var agentEngine =
+        Engine(rawValue: UserDefaults.standard.string(forKey: "selectedEngine") ?? "") ?? .gemini
+    @AppStorage("imageEngine") private var imageEngine = Engine.gemini
+    private var engine: Engine { engineSelection.wrappedValue }
+    private var engineSelection: Binding<Engine> { imageMode ? $imageEngine : $agentEngine }
     @State private var keys: [Engine: String] = [:]
     @AppStorage("rememberAPIKeys") private var rememberAPIKeys = false
     @State private var changedKeys: Set<Engine> = []
     @State private var imageMode = false
-    @AppStorage("useCLIAccount") private var useCLIAccount = false
+    @AppStorage("useCLIAccount") private var legacyCLIAccount = false
+    @AppStorage("antigravityCLIAccount") private var antigravityCLIAccount: Bool?
+    @AppStorage("claudeCLIAccount") private var claudeCLIAccount: Bool?
+    @AppStorage("codexCLIAccount") private var codexCLIAccount = true
+    @State private var codexCatalog: CodexConnection.Catalog?
+    @State private var codexCatalogFailed = false
+    @State private var codexCatalogRevision = 0
+    @State private var codexSigningIn = false
+    @State private var codexSignInFailed = false
     @State private var showAccountHelp = false
-    private var accountMode: Bool { useCLIAccount && !imageMode && engine.supportsAccount }
+    private var useCLIAccount: Binding<Bool> {
+        switch engine {
+        case .gemini:
+            return Binding(get: { antigravityCLIAccount ?? legacyCLIAccount },
+                           set: { antigravityCLIAccount = $0 })
+        case .claude:
+            return Binding(get: { claudeCLIAccount ?? legacyCLIAccount },
+                           set: { claudeCLIAccount = $0 })
+        case .codex:
+            return $codexCLIAccount
+        case .router:
+            return .constant(false)
+        }
+    }
+    private var accountMode: Bool { (!imageMode || engine == .codex) && useCLIAccount.wrappedValue }
+    private var codexAccountMode: Bool { engine == .codex && accountMode }
+    private var codexExecutable: String? {
+        let preferred = ((cliPaths[Engine.codex.rawValue] ?? "") as NSString).expandingTildeInPath
+        return Engine.codex.resolve(preferred)
+    }
+    private var codexCatalogRequest: String? {
+        guard codexAccountMode, let codexExecutable else { return nil }
+        return "\(codexExecutable):\(imageMode):\(codexCatalogRevision)"
+    }
+    private var codexModels: [CodexConnection.Model] { codexCatalog?.models ?? [] }
+    private var canUseConnection: Bool {
+        if codexAccountMode { return codexCatalog?.signedIn == true && !codexSigningIn }
+        return accountMode || !key.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    private var selectedCodexModel: CodexConnection.Model? {
+        codexModels.first { $0.id == model } ?? codexModels.first { $0.isDefault == true }
+    }
+    private var reasoningEfforts: [String] {
+        guard codexAccountMode, let selectedCodexModel else { return engine.efforts }
+        return selectedCodexModel.supportedReasoningEfforts?.map(\.reasoningEffort) ?? engine.efforts
+    }
+
+    @MainActor
+    private func loadCodexCatalog() async {
+        guard let request = codexCatalogRequest, let executable = codexExecutable else { return }
+        codexCatalogFailed = false
+        do {
+            try await Task.sleep(for: .milliseconds(200))
+            let includeModels = !imageMode
+            let catalog = try await Task.detached {
+                try CodexConnection.catalog(executable: executable, includeModels: includeModels)
+            }.value
+            guard !Task.isCancelled, codexCatalogRequest == request else { return }
+            codexCatalog = catalog
+            codexCatalogFailed = !catalog.modelsLoaded
+            guard includeModels, catalog.modelsLoaded else { return }
+            if !model.isEmpty && !catalog.models.contains(where: { $0.id == model }) {
+                model = ""
+            }
+            if !reasoningEfforts.contains(effort) { effort = "" }
+        } catch {
+            guard !Task.isCancelled, codexCatalogRequest == request else { return }
+            codexCatalog = nil
+            codexCatalogFailed = true
+        }
+    }
+
+    private func signInToCodex() {
+        guard let executable = codexExecutable else {
+            runner.install(.codex) { signInToCodexAfterInstall() }
+            return
+        }
+        codexSigningIn = true
+        codexSignInFailed = false
+        Task { @MainActor in
+            let signedIn = (try? await Task.detached {
+                try CodexConnection.signIn(executable: executable)
+            }.value) == true
+            codexSigningIn = false
+            codexSignInFailed = !signedIn
+            codexCatalogRevision += 1
+        }
+    }
+
+    private func signInToCodexAfterInstall() {
+        guard codexExecutable != nil else {
+            codexSignInFailed = true
+            return
+        }
+        signInToCodex()
+    }
     private var accountCommand: String {
         let preferred = (path.wrappedValue as NSString).expandingTildeInPath
         guard let executable = engine.resolve(preferred) else { return engine.accountCommand }
@@ -541,7 +162,17 @@ struct Panel: View {
     }
     @State private var imageReference: URL?
     @AppStorage("recentAgentSessions") private var recentAgentSessions = Data()
-    @State private var selectedSessionID = ""
+    private struct SessionSelection {
+        let id: String
+        let workspace: String
+        let title: String?
+    }
+    @State private var selectedSession: SessionSelection?
+    private var selectedSessionID: String {
+        guard !folder.isEmpty, let selectedSession, selectedSession.workspace == SavedSession.workspace(folder) else { return "" }
+        return selectedSession.id
+    }
+    @State private var showCodexHistory = false
     @State private var showSessionID = false
     @State private var typedSessionID = ""
     @State private var keySaveDebounce: Task<Void, Never>?
@@ -554,14 +185,68 @@ struct Panel: View {
         return savedSessions.filter { $0.engine == engine.rawValue && $0.folder == workspace }
     }
 
+    private func selectSession(_ id: String, title: String? = nil) {
+        repeatLast = nil
+        selectedSession = SessionSelection(id: id, workspace: SavedSession.workspace(folder), title: title)
+    }
+
+    private func selectCodexSession(_ session: CodexConnection.Session) {
+        if folder.isEmpty || SavedSession.workspace(folder) != SavedSession.workspace(session.cwd) {
+            folder = session.cwd
+        }
+        selectSession(session.id, title: session.title)
+        runner.clearResult()
+        guard let executable = codexExecutable else { return }
+        conversationLoad?.cancel()
+        conversationLoad = Task { @MainActor in
+            let conversation = try? await Task.detached {
+                try CodexConnection.conversation(executable: executable, id: session.id)
+            }.value
+            guard !Task.isCancelled, selectedSessionID == session.id, engine == .codex,
+                  !runner.working, let conversation else { return }
+            runner.showConversation(conversation)
+        }
+    }
+
+    private func openHistory(_ entry: HistoryEntry) {
+        guard !runner.working, let provider = Engine(rawValue: entry.engine) else { return }
+        let previous = engineContext
+        imageMode = entry.isImage
+        if entry.isImage { imageEngine = provider } else { agentEngine = provider }
+        if !entry.folder.isEmpty { folder = entry.folder }
+        pendingRestore = entry
+        if engineContext == previous { restorePendingHistory() }
+        showRunHistory = false
+    }
+
+    private func restorePendingHistory() {
+        guard let entry = pendingRestore else { return }
+        pendingRestore = nil
+        conversationLoad?.cancel()
+        selectedSession = nil
+        repeatLast = nil
+        if !entry.isImage, engine.supportsSessions,
+           let id = entry.sessionID, UUID(uuidString: id) != nil {
+            selectSession(id)
+        }
+        // Keep the saved outgoing prompt as-is, including any template present at the time.
+        profile = .free
+        request = entry.prompt
+        editedPrompt = nil
+        runner.restore(entry)
+    }
+
     private func rememberSession(_ session: SavedSession) {
         var all = savedSessions
         let existing = all.first { $0.id == session.id && $0.engine == session.engine && $0.folder == session.folder }
         all.removeAll { $0.id == session.id && $0.engine == session.engine && $0.folder == session.folder }
-        all.insert(existing ?? session, at: 0)
+        let selectedTitle = selectedSessionID == session.id ? selectedSession?.title : nil
+        let saved = SavedSession(id: session.id, engine: session.engine, folder: session.folder,
+                                 title: selectedTitle ?? existing?.title ?? session.title)
+        all.insert(saved, at: 0)
         if let stored = try? JSONEncoder().encode(Array(all.prefix(200))) { recentAgentSessions = stored }
         if engine.rawValue == session.engine && SavedSession.workspace(folder) == session.folder {
-            selectedSessionID = session.id
+            selectedSession = SessionSelection(id: saved.id, workspace: saved.folder, title: saved.title)
         }
     }
 
@@ -581,7 +266,8 @@ struct Panel: View {
         case .claude, .router: return nil
         }
     }
-    @State private var paths: [Engine: String] = [:]
+    @AppStorage("agentCLIPaths") private var storedCLIPaths = Data()
+    @AppStorage("customCLIPaths") private var geminiVersionCLIPaths = Data()
     @AppStorage("keychainEntries") private var keychainEntries = Data()
     @State private var showKeychain = false
     @State private var keychainService = ""
@@ -604,15 +290,62 @@ struct Panel: View {
             }
         )
     }
-    private var path: Binding<String> {
-        Binding(get: { engine == .gemini ? cliPath : (paths[engine] ?? engine.resolve("") ?? "") },
-                set: { if engine == .gemini { cliPath = $0 } else { paths[engine] = $0 } })
+    private var cliPaths: [String: String] {
+        let decoder = JSONDecoder()
+        let previous = (try? decoder.decode([String: String].self, from: geminiVersionCLIPaths)) ?? [:]
+        let current = (try? decoder.decode([String: String].self, from: storedCLIPaths)) ?? [:]
+        return previous.merging(current) { _, latest in latest }
     }
-    @State private var model = ""
-    @State private var effort = ""
-    @State private var profile = Profile.free
-    @State private var mode = "accept-edits"
-    @State private var timeout = 180
+    private var path: Binding<String> {
+        let provider = engine
+        if provider == .gemini { return $cliPath }
+        return Binding(get: { cliPaths[provider.rawValue] ?? provider.resolve("") ?? "" }, set: { value in
+            var paths = cliPaths
+            paths[provider.rawValue] = value
+            if let encoded = try? JSONEncoder().encode(paths) { storedCLIPaths = encoded }
+        })
+    }
+    private struct RunSettings: Codable, Equatable {
+        var model = ""
+        var effort = ""
+        var mode = "accept-edits"
+    }
+    private struct EngineContext: Hashable {
+        let engine: Engine
+        let account: Bool
+        let image: Bool
+
+        var settingsKey: String { "\(engine.rawValue).\(account ? "account" : "key").\(image ? "image" : "agent")" }
+    }
+    private var engineContext: EngineContext {
+        EngineContext(engine: engine, account: accountMode, image: imageMode)
+    }
+    @AppStorage("engineRunSettings") private var storedRunSettings = Data()
+    private var settingsByEngine: [String: RunSettings] {
+        (try? JSONDecoder().decode([String: RunSettings].self, from: storedRunSettings)) ?? [:]
+    }
+    private var runSettings: Binding<RunSettings> {
+        let context = engineContext
+        let initial = RunSettings(model: context.account ? "" : (context.engine.presets.first ?? ""))
+        return Binding(get: { settingsByEngine[context.settingsKey] ?? initial }, set: { value in
+            var settings = settingsByEngine
+            guard value != (settings[context.settingsKey] ?? initial) else { return }
+            settings[context.settingsKey] = value
+            if let encoded = try? JSONEncoder().encode(settings) { storedRunSettings = encoded }
+        })
+    }
+    private var model: String {
+        get { runSettings.model.wrappedValue }
+        nonmutating set { runSettings.model.wrappedValue = newValue }
+    }
+    private var effort: String {
+        get { runSettings.effort.wrappedValue }
+        nonmutating set { runSettings.effort.wrappedValue = newValue }
+    }
+    private var mode: String { runSettings.mode.wrappedValue }
+    @AppStorage("selectedProfile") private var profile = Profile.free
+    @AppStorage("agentTimeoutSeconds") private var timeout =
+        UserDefaults.standard.object(forKey: "runTimeout") as? Int ?? 180
     @State private var request = ""
     @State private var requestWidth: CGFloat = 460
     @State private var scope = ""
@@ -622,10 +355,21 @@ struct Panel: View {
     @AppStorage("taskPromptTemplates") private var savedPromptTemplates = Data()
     @State private var editedPrompt: String?
     @State private var showDiagnostics = false
-    @State private var commandText = ""
+    @AppStorage("antigravityCommandText") private var commandText = ""
     @State private var showCommands = false
     @AppStorage("antigravityAllCommands") private var allowAllCommands = false
-    @AppStorage("agentAllFolders") private var allFoldersEnabled = false
+    @AppStorage("agentAllFoldersByEngine") private var storedFolderAccess = Data()
+    private var allFoldersEnabled: Bool {
+        get { folderAccessByEngine[engine.rawValue] == true }
+        nonmutating set {
+            var access = folderAccessByEngine
+            access[engine.rawValue] = newValue
+            if let encoded = try? JSONEncoder().encode(access) { storedFolderAccess = encoded }
+        }
+    }
+    private var folderAccessByEngine: [String: Bool] {
+        (try? JSONDecoder().decode([String: Bool].self, from: storedFolderAccess)) ?? [:]
+    }
     @State private var confirmAllFolders = false
     @AppStorage("antigravityOutsideSandbox") private var outsideSandboxEnabled = false
     @State private var confirmOutsideSandbox = false
@@ -776,14 +520,17 @@ struct Panel: View {
         if prompt != nil, !accountMode, rememberAPIKeys, changedKeys.contains(engine) { saveCurrentKey() }
         if imageMode, prompt != nil {
             guard let provider = imageProvider else { return }
+            conversationLoad?.cancel()
             let imagePrompt = prompt ?? ""
             let imageFolder = folder
             let reference = imageReference
             let limit = timeout
             let chosen = engine
+            let codex = codexAccountMode ? codexExecutable : nil
+            if codexAccountMode && codex == nil { return }
             let run = {
                 runner.generateImage(using: provider, prompt: imagePrompt,
-                    key: keys[chosen] ?? Engine.inherited[chosen.keyName] ?? "", folder: imageFolder, timeout: limit, reference: reference)
+                    key: keys[chosen] ?? Engine.inherited[chosen.keyName] ?? "", folder: imageFolder, timeout: limit, reference: reference, codex: codex)
             }
             repeatLast = run
             run()
@@ -812,8 +559,11 @@ struct Panel: View {
         let selectedMode = mode
         let account = accountMode
         let limit = timeout
-        let selectedEffort = chosen == .gemini && (exactID != nil || name.isEmpty) ? "" : effort
-        let selectedModel = chosen == .gemini ? exactID ?? name : name
+        let selectedEffort = (chosen == .gemini && (exactID != nil || name.isEmpty))
+            || !reasoningEfforts.contains(effort) ? "" : effort
+        let selectedModel = chosen == .gemini ? exactID ?? name
+            : codexAccountMode && !codexModels.contains(where: { $0.id == name }) ? "" : name
+        if prompt != nil { conversationLoad?.cancel() }
         let run: (String) -> Void = { executable in
             let runTask = {
                 guard (!allowAll || allowAllCommands), (!allFolders || allFoldersEnabled),
@@ -841,6 +591,30 @@ struct Panel: View {
                 }
                 path.wrappedValue = executable
                 run(executable)
+            }
+        }
+    }
+
+    private var codexAccountControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if codexCatalog?.signedIn == true {
+                Label(tr("Вход через ChatGPT выполнен", "Signed in with ChatGPT"), systemImage: "checkmark.circle")
+                    .font(.caption)
+            } else {
+                Button(codexSigningIn
+                    ? tr("Ожидаю вход в браузере…", "Waiting for browser sign-in…")
+                    : tr("Войти через ChatGPT…", "Sign in with ChatGPT…")) { signInToCodex() }
+                    .disabled(codexSigningIn)
+            }
+            if codexExecutable != nil {
+                Button(imageMode ? tr("Проверить вход", "Check sign-in") : tr("Обновить модели Codex", "Refresh Codex models")) { codexCatalogRevision += 1 }
+                    .disabled(codexSigningIn)
+            }
+            if codexSignInFailed || codexCatalogFailed {
+                Text(codexSignInFailed
+                    ? tr("Вход не завершён. Попробуй снова.", "Sign-in did not complete. Try again.")
+                    : tr("Каталог Codex недоступен. Обнови модели или проверь путь к CLI.", "Codex catalog unavailable. Refresh the models or check the CLI path."))
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -916,6 +690,29 @@ struct Panel: View {
         }
     }
 
+    private var sessionMenu: some View {
+        Menu {
+            Button(tr("Новый разговор", "New conversation")) {
+                selectedSession = nil
+                repeatLast = nil
+            }.disabled(folder.isEmpty)
+            if engine == .codex {
+                Button(tr("Переписки Codex…", "Codex conversations…")) { showCodexHistory = true }
+                    .disabled(codexExecutable == nil)
+            }
+            ForEach(matchingSessions, id: \.id) { session in
+                Button(session.title) { selectSession(session.id, title: session.title) }
+            }
+            Button(tr("Открыть по ID…", "Open by ID…")) { typedSessionID = ""; showSessionID = true }
+                .disabled(folder.isEmpty)
+        } label: {
+            Label(selectedSessionID.isEmpty ? tr("Новый разговор", "New conversation") :
+                    selectedSession?.title ?? tr("Разговор по ID", "Conversation by ID"),
+                  systemImage: "bubble.left.and.bubble.right")
+                .lineLimit(1)
+        }.disabled(runner.working || (folder.isEmpty && engine != .codex))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
@@ -923,8 +720,8 @@ struct Panel: View {
                     .resizable().interpolation(.high).frame(width: 48, height: 48)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("PoruBot Agent").font(.custom("AvenirNext-DemiBold", size: 26, relativeTo: .title))
-                    Label(imageMode ? (imageProvider?.name ?? tr("Картинка", "Image")) : engine.rawValue, systemImage: engine.symbol)
+                    Text("Chernushka").font(.custom("AvenirNext-DemiBold", size: 26, relativeTo: .title))
+                    Label(imageMode ? (codexAccountMode ? "ChatGPT" : imageProvider?.name ?? tr("Картинка", "Image")) : engine.rawValue, systemImage: engine.symbol)
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -936,6 +733,9 @@ struct Panel: View {
                                   systemImage: "hourglass")
                                 .monospacedDigit()
                         }
+                    } else if let seconds = runner.lastDuration {
+                        Label(runner.status + "  ·  " + String(format: "%d:%02d", seconds / 60, seconds % 60),
+                              systemImage: "clock").monospacedDigit()
                     } else {
                         Label(runner.status, systemImage: "terminal")
                     }
@@ -944,6 +744,15 @@ struct Panel: View {
                     .foregroundStyle(.secondary).lineLimit(2)
                     .padding(.horizontal, 12).padding(.vertical, 7)
                     .background(.thinMaterial, in: Capsule())
+                Button { showRunHistory = true } label: {
+                    Label(tr("История", "History"), systemImage: "clock.arrow.circlepath")
+                }.disabled(runner.working)
+                Button { showUpdates = true } label: {
+                    Image(systemName: "arrow.down.circle")
+                }
+                .help(tr("Проверить обновления…", "Check for updates…"))
+                .accessibilityLabel(tr("Проверить обновления", "Check for updates"))
+                .disabled(runner.working)
                 Picker(tr("Язык", "Language"), selection: $interfaceLanguage) {
                     Text("Русский").tag("ru")
                     Text("English").tag("en")
@@ -955,7 +764,7 @@ struct Panel: View {
                 .alert(tr("Язык интерфейса", "Interface language"), isPresented: $languageChanged) {
                     Button("OK", role: .cancel) {}
                 } message: {
-                    Text(tr("Новый язык включится при следующем запуске PoruBot.", "The new language will take effect the next time you open PoruBot."))
+                    Text(tr("Новый язык включится при следующем запуске Chernushka.", "The new language will take effect the next time you open Chernushka."))
                 }
             }
             .padding(12)
@@ -966,7 +775,7 @@ struct Panel: View {
                     VStack(alignment: .leading, spacing: 12) {
                     GroupBox {
                         VStack(alignment: .leading, spacing: 9) {
-                            Picker(imageMode ? tr("Генератор", "Generator") : tr("Движок", "Engine"), selection: $engine) {
+                            Picker(imageMode ? tr("Генератор", "Generator") : tr("Движок", "Engine"), selection: engineSelection) {
                                 if imageMode {
                                     Text("Google").tag(Engine.gemini)
                                     Text("OpenAI").tag(Engine.codex)
@@ -974,14 +783,16 @@ struct Panel: View {
                                     ForEach(Engine.allCases, id: \.self) { Text($0.rawValue) }
                                 }
                             }
-                            if !imageMode && engine.supportsAccount {
-                                Picker(tr("Вход", "Sign-in"), selection: $useCLIAccount) {
+                            if engine.supportsAccount && (!imageMode || engine == .codex) {
+                                Picker(tr("Вход", "Sign-in"), selection: useCLIAccount) {
                                     Text("API key").tag(false)
-                                    Text(tr("Аккаунт CLI", "CLI account")).tag(true)
+                                    Text(engine == .codex ? "ChatGPT" : tr("Аккаунт CLI", "CLI account")).tag(true)
                                 }
                                 .disabled(runner.working)
                             }
-                            if accountMode {
+                            if codexAccountMode {
+                                codexAccountControls
+                            } else if accountMode {
                                 Button(tr("Как войти…", "How to sign in…")) { showAccountHelp = true }
                             } else {
                                 SecureField(engine.keyName, text: key)
@@ -1017,6 +828,13 @@ struct Panel: View {
                                 Button { chooseFolder() } label: { Label(tr("Папка…", "Folder…"), systemImage: "folder") }
                                 Text(folder.isEmpty ? tr("Папка не выбрана", "No folder selected") : folder)
                                     .font(.caption).lineLimit(1).truncationMode(.middle).help(folder)
+                                if !folder.isEmpty {
+                                    Button {
+                                        NSWorkspace.shared.open(URL(fileURLWithPath: folder, isDirectory: true))
+                                    } label: { Image(systemName: "arrow.up.right.square") }
+                                        .help(tr("Открыть папку в Finder", "Open folder in Finder"))
+                                        .accessibilityLabel(tr("Открыть папку в Finder", "Open folder in Finder"))
+                                }
                             }
                         }.padding(5)
                     } label: { section(tr("Подключение", "Connection"), icon: "key") }
@@ -1027,7 +845,7 @@ struct Panel: View {
                                     Button(tr("Загрузить модели", "Load models")) { launch(nil) }
                                         .disabled(!accountMode && key.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                 }
-                                if engine != .gemini {
+                                if engine != .gemini && !engine.presets.isEmpty {
                                     Menu(tr("Модели", "Models")) {
                                         ForEach(engine.presets, id: \.self) { item in
                                             Button(item) { model = item }
@@ -1041,14 +859,22 @@ struct Panel: View {
                                     }
                                 }
                             }
-                            TextField(tr("Имя или ID модели", "Model name or ID"), text: $model)
-                            Picker("Thinking level", selection: $effort) {
+                            if codexAccountMode {
+                                Picker(tr("Модель", "Model"), selection: runSettings.model) {
+                                    Text(tr("По умолчанию", "Default")).tag("")
+                                    ForEach(codexModels) { model in Text(model.displayName).tag(model.id) }
+                                }
+                                .disabled(codexModels.isEmpty)
+                            } else {
+                                TextField(tr("Имя или ID модели", "Model name or ID"), text: runSettings.model)
+                            }
+                            Picker("Thinking level", selection: runSettings.effort) {
                                 Text(tr("По умолчанию", "Default")).tag("")
-                                ForEach(engine.efforts, id: \.self) {
+                                ForEach(reasoningEfforts, id: \.self) {
                                     Text($0).tag($0)
                                 }
                             }
-                            Picker(tr("Режим CLI", "CLI mode"), selection: $mode) {
+                            Picker(tr("Режим CLI", "CLI mode"), selection: runSettings.mode) {
                                 if engine == .gemini { Text(tr("Авто в песочнице", "Automatic in sandbox")).tag("auto") }
                                 Text(tr("Правки файлов", "Edit files")).tag("accept-edits")
                                 Text(tr("План", "Plan")).tag("plan")
@@ -1086,18 +912,7 @@ struct Panel: View {
                         }
                     }
                     if !imageMode && engine.supportsSessions {
-                        Menu {
-                            Button(tr("Новый разговор", "New conversation")) { selectedSessionID = "" }
-                            ForEach(matchingSessions, id: \.id) { session in
-                                Button(session.title) { selectedSessionID = session.id }
-                            }
-                            Button(tr("Открыть по ID…", "Open by ID…")) { typedSessionID = ""; showSessionID = true }
-                        } label: {
-                            Label(selectedSessionID.isEmpty ? tr("Новый разговор", "New conversation") :
-                                matchingSessions.first { $0.id == selectedSessionID }?.title ?? tr("Разговор по ID", "Conversation by ID"),
-                                systemImage: "bubble.left.and.bubble.right")
-                                .lineLimit(1)
-                        }.disabled(runner.working || folder.isEmpty)
+                        sessionMenu
                     }
                     section(imageMode ? tr("Описание картинки", "Image prompt") : tr("Задача", "Task"), icon: imageMode ? "photo" : "square.and.pencil")
                     TextEditor(text: $request)
@@ -1143,13 +958,15 @@ struct Panel: View {
                         Spacer()
                         if runner.working {
                             Button { runner.stop() } label: { Label(tr("Остановить", "Stop"), systemImage: "stop.fill") }
+                                .keyboardShortcut(".", modifiers: .command)
                         } else {
                             Button { repeatLast?() } label: { Label(tr("Повторить", "Repeat"), systemImage: "arrow.clockwise") }
                                 .disabled(repeatLast == nil)
                                 .help(tr("Повторно отправить последний запрос с прежними настройками. Действия агента могут повториться.", "Send the last request again with the same settings. Agent actions may be repeated."))
                             Button { launch(text) } label: { Label(tr("Запустить", "Run"), systemImage: "play.fill") }
+                                .keyboardShortcut(.return, modifiers: .command)
                                 .buttonStyle(.borderedProminent)
-                                .disabled((imageMode && imageProvider == nil) || (!accountMode && key.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || !hasTask || folder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                .disabled((imageMode && imageProvider == nil) || !canUseConnection || !hasTask || folder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
                     Divider()
@@ -1179,7 +996,16 @@ struct Panel: View {
                             }.font(.caption)
                         }
                     }
-                    section(tr("Результат", "Result"), icon: "text.alignleft")
+                    HStack {
+                        section(tr("Результат", "Result"), icon: "text.alignleft")
+                        Spacer()
+                        if !runner.response.isEmpty {
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(runner.response, forType: .string)
+                            } label: { Label(tr("Скопировать", "Copy"), systemImage: "doc.on.doc") }
+                        }
+                    }
                     if let usage = runner.usage {
                         HStack(spacing: 10) {
                             metric(tr("Вход", "Input"), usage.input_tokens)
@@ -1196,6 +1022,12 @@ struct Panel: View {
                     }
                     ScrollView {
                         VStack(alignment: .leading, spacing: 10) {
+                            if !runner.thinking.isEmpty {
+                                DisclosureGroup(tr("Размышления", "Thinking"), isExpanded: $showThinking) {
+                                    AgentResponseView(response: runner.thinking)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                             if let url = runner.generatedImage {
                                 if let image = NSImage(contentsOf: url) {
                                     Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 420)
@@ -1227,12 +1059,54 @@ struct Panel: View {
                 loadKeychain(for: engine)
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                if codexAccountMode && !codexSigningIn { codexCatalogRevision += 1 }
                 if !accountMode && keychainMessage[engine] == nil { loadKeychain(for: engine) }
             }
             .onChange(of: key.wrappedValue) { _ in queueKeySave() }
             .onChange(of: rememberAPIKeys) { if $0 { saveCurrentKey() } else { keySaveDebounce?.cancel() } }
-            .onChange(of: folder) { _ in selectedSessionID = "" }
+            .onChange(of: folder) { _ in
+                if selectedSessionID.isEmpty { selectedSession = nil }
+                repeatLast = nil
+            }
+            .task(id: codexCatalogRequest) { await loadCodexCatalog() }
+            .onChange(of: codexExecutable) { _ in
+                codexCatalog = nil
+                if codexAccountMode { repeatLast = nil }
+            }
+            .onChange(of: path.wrappedValue) { _ in repeatLast = nil }
+            .onChange(of: model) { _ in
+                if (!codexAccountMode || codexCatalog?.modelsLoaded == true) && !reasoningEfforts.contains(effort) {
+                    effort = ""
+                }
+            }
             .onChange(of: runner.finishedSession) { if let session = $0 { rememberSession(session) } }
+            .onChange(of: runner.completedEntry) { if let entry = $0 { history.insert(entry) } }
+            .sheet(isPresented: $showRunHistory, onDismiss: {
+                if browseCodexAfterHistory {
+                    browseCodexAfterHistory = false
+                    showCodexHistory = true
+                }
+            }) {
+                RunHistoryView(store: history, open: openHistory,
+                               canBrowseCodex: codexExecutable != nil) {
+                    browseCodexAfterHistory = true
+                    showRunHistory = false
+                }
+            }
+            .sheet(isPresented: $showUpdates) { ReleaseUpdateView() }
+            .sheet(isPresented: $showCodexHistory) {
+                if let executable = codexExecutable {
+                    CodexHistoryView(executable: executable, folder: folder) { session in
+                        if engineContext.engine == .codex && !imageMode {
+                            selectCodexSession(session)
+                        } else {
+                            pendingCodexSession = session
+                            imageMode = false
+                            agentEngine = .codex
+                        }
+                    }
+                }
+            }
             .sheet(isPresented: $showSessionID) {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(tr("Продолжить разговор по ID", "Resume conversation by ID")).font(.headline)
@@ -1241,19 +1115,27 @@ struct Panel: View {
                         Button(tr("Отмена", "Cancel")) { showSessionID = false }.keyboardShortcut(.cancelAction)
                         Spacer()
                         Button(tr("Выбрать", "Choose")) {
-                            selectedSessionID = typedSessionID.trimmingCharacters(in: .whitespacesAndNewlines)
+                            selectSession(typedSessionID.trimmingCharacters(in: .whitespacesAndNewlines))
                             showSessionID = false
                         }.keyboardShortcut(.defaultAction)
                         .disabled(UUID(uuidString: typedSessionID.trimmingCharacters(in: .whitespacesAndNewlines)) == nil)
                     }
                 }.padding(20).frame(width: 440)
             }
-            .onChange(of: useCLIAccount) { _ in
+            .onChange(of: engineContext) { _ in
+                conversationLoad?.cancel()
                 repeatLast = nil
-                selectedSessionID = ""
-                runner.models = []
-                model = ""
-                effort = ""
+                selectedSession = nil
+                editedPrompt = nil
+                codexCatalog = nil
+                codexCatalogFailed = false
+                codexSignInFailed = false
+                runner.clearResult()
+                if let session = pendingCodexSession {
+                    pendingCodexSession = nil
+                    selectCodexSession(session)
+                }
+                restorePendingHistory()
                 if !accountMode { loadKeychain(for: engine) }
             }
             .alert(tr("Вход в CLI", "Sign in to the CLI"), isPresented: $showAccountHelp) {
@@ -1264,20 +1146,9 @@ struct Panel: View {
                 Button(tr("Закрыть", "Close"), role: .cancel) {}
             } message: {
                 Text(tr("Выполни в Терминале: ", "Run in Terminal: ") + accountCommand
-                     + tr("\nЗаверши вход у провайдера и вернись в PoruBot.", "\nComplete sign-in with the provider, then return to PoruBot.")
+                     + tr("\nЗаверши вход у провайдера и вернись в Chernushka.", "\nComplete sign-in with the provider, then return to Chernushka.")
                      + (engine == .gemini ? tr("\nЕсли в настройках agy задан modelProvider: gemini, убери его для входа в Терминале.",
                                                 "\nIf modelProvider: gemini is set in agy settings, remove it for terminal sign-in.") : ""))
-            }
-            .onChange(of: imageMode) { isImage in
-                if isImage && imageProvider == nil { engine = .gemini }
-                if isImage { loadKeychain(for: engine) }
-            }
-            .onChange(of: engine) { value in
-                selectedSessionID = ""
-                model = accountMode ? "" : (value.presets.first ?? "")
-                effort = value == .codex ? "low" : ""
-                mode = "accept-edits"
-                runner.models = []
             }
             .onChange(of: runner.status) { status in
                 showDiagnostics = status.hasPrefix(tr("Не удалось создать картинку", "Could not generate the image")) || status.hasPrefix("Antigravity ") || status.hasPrefix(tr("CLI завершился", "CLI exited")) || status.hasPrefix(tr("Каталог не получен", "Could not load the catalog")) || status.hasPrefix(tr("Установка завершилась", "Installation failed"))
@@ -1292,7 +1163,7 @@ struct Panel: View {
             .sheet(isPresented: $showKeychain) {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(tr("Связка ключей · ", "Keychain · ") + engine.rawValue).font(.headline)
-                    Text(tr("Укажи имя службы и учётную запись существующей записи типа «Пароль приложения». При выборе движка PoruBot будет читать ключ из этой записи.", "Enter the service and account of an existing application password. PoruBot will load the key from this entry when you select the engine."))
+                    Text(tr("Укажи имя службы и учётную запись существующей записи типа «Пароль приложения». При выборе движка Chernushka будет читать ключ из этой записи.", "Enter the service and account of an existing application password. Chernushka will load the key from this entry when you select the engine."))
                     TextField(tr("Имя службы", "Service name"), text: $keychainService)
                     TextField(tr("Учётная запись", "Account"), text: $keychainAccount)
                     HStack {
@@ -1380,6 +1251,6 @@ struct Panel: View {
 @main
 struct AgentDesk: App {
     var body: some Scene {
-        WindowGroup("PoruBot Agent") { Panel() }
+        WindowGroup("Chernushka") { Panel() }
     }
 }

@@ -4,12 +4,21 @@ here="$(cd "$(dirname "$0")" && pwd)"
 destination="${1:-"$here/build"}"
 mkdir -p "$destination"
 destination="$(cd "$destination" && pwd)"
-app="$destination/PoruBot.app"
+app="$destination/Chernushka.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$here/Info.plist" "$app/Contents/Info.plist"
 cp "$here/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
-target="$(uname -m)-apple-macos13.0"
+architecture="${PORUBOT_ARCH:-$(uname -m)}"
+case "$architecture" in
+  arm64|x86_64) ;;
+  *) echo "Unsupported macOS architecture: $architecture" >&2; exit 1 ;;
+esac
+target="$architecture-apple-macos13.0"
 swiftc -swift-version 5 -enable-bare-slash-regex -target "$target" -parse-as-library \
-  "$here/AgentDesk.swift" "$here/Providers.swift" "$here/Keychain.swift" "$here/AgentResponseView.swift" "$here/ImageGeneration.swift" -o "$app/Contents/MacOS/PoruBot"
+  "$here/AgentDesk.swift" "$here/AgentRunner.swift" "$here/AgentResponseView.swift" \
+  "$here/Providers.swift" "$here/CodexConnection.swift" "$here/CodexHistoryView.swift" \
+  "$here/HistoryStore.swift" "$here/RunHistoryView.swift" \
+  "$here/Keychain.swift" "$here/ImageGeneration.swift" "$here/ReleaseUpdater.swift" \
+  -o "$app/Contents/MacOS/PoruBot"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"

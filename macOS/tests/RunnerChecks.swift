@@ -1,0 +1,126 @@
+import Foundation
+
+@main
+struct RunnerChecks {
+    private static let id = "00000000-0000-0000-0000-000000000001"
+
+    @MainActor
+    static func main() async throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent("porubot-tests-\(UUID().uuidString)")
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: folder) }
+
+        func fixture(_ name: String, _ script: String) throws -> String {
+            let file = folder.appendingPathComponent(name)
+            try Data(("#!/bin/sh\n" + script).utf8).write(to: file)
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+            return file.path
+        }
+        func start(_ runner: Runner, at path: String, engine: Engine = .codex,
+                   prompt: String? = "Test task", key: String = "", timeout: Int = 8) {
+            runner.start(engine: engine, path: path, folder: folder.path, key: key,
+                         model: "", effort: "", mode: "plan", timeout: timeout,
+                         prompt: prompt, account: key.isEmpty)
+        }
+
+        let runner = Runner()
+        let detachedOutput = try fixture("detached-output", """
+            printf '%s\n' '{"type":"thread.started","thread_id":"\(id)"}'
+            printf '%s\n' '{"type":"item.completed","item":{"type":"reasoning","text":"A visible summary"}}'
+            printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"First message"}}'
+            /bin/sleep 1
+            (/bin/sleep 6) &
+            printf '%s' '{"type":"turn.completed"}'
+            """)
+        start(runner, at: detachedOutput)
+        try await wait("live response") { runner.working && runner.response == "First message" }
+        try await wait("completion with inherited stdout", seconds: 3) { !runner.working }
+        precondition(runner.status == tr("Завершено", "Done"))
+        precondition(runner.usage == nil)
+        precondition(runner.finishedSession?.id == id)
+        precondition(runner.thinking == "A visible summary")
+        precondition(runner.completedEntry?.sessionID == id)
+        precondition(runner.completedEntry?.thinking == "A visible summary")
+        precondition(runner.lastDuration != nil)
+        print("PASS live output, success without usage, final line without newline, inherited stdout")
+
+        let catalog = try fixture("catalog", "printf '%s\\t%s\\n' 'gemini-test-low' 'Gemini Test (low)'")
+        start(runner, at: catalog, engine: .gemini, prompt: nil)
+        try await wait("catalog completion") { !runner.working }
+        precondition(runner.models.first?.id == "gemini-test-low")
+        precondition(runner.response == "First message")
+        print("PASS refreshing models preserves the previous result")
+
+        let rejected = try fixture("rejected", #"""
+            printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Partial \"secret\""}}'
+            printf '%s\n' '{"type":"turn.failed","error":{"message":"Bad \"secret\""}}'
+            """#)
+        start(runner, at: rejected, key: "\"secret\"")
+        try await wait("failed response") { !runner.working }
+        precondition(runner.status.hasPrefix(tr("CLI завершился", "CLI exited")))
+        precondition(runner.response.hasPrefix("Partial"))
+        precondition(!runner.response.contains("secret") && !runner.diagnostics.contains("secret"))
+        precondition(runner.finishedSession == nil)
+        print("PASS failed runs keep the partial answer and redact decoded secrets")
+
+        let stuck = try fixture("stuck", """
+            trap '' TERM
+            printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Before timeout"}}'
+            exec /bin/sleep 30
+            """)
+        start(runner, at: stuck, timeout: 1)
+        try await wait("timeout with ignored SIGTERM", seconds: 7) { !runner.working }
+        precondition(runner.status == tr("Запуск остановлен по лимиту времени.", "Stopped at the time limit."))
+        precondition(runner.response == "Before timeout")
+        print("PASS timeout escalates and preserves partial output")
+
+        start(runner, at: "/usr/bin/true", prompt: String(repeating: "x", count: 1_048_576))
+        try await wait("early CLI exit") { !runner.working }
+        precondition(runner.status.hasPrefix(tr("CLI завершился", "CLI exited")))
+        print("PASS early CLI exit with a large prompt does not interrupt Chernushka")
+
+        let longLine = try fixture("long-line", """
+            /bin/dd if=/dev/zero bs=1048576 count=9 2>/dev/null | /usr/bin/tr '\\000' x
+            printf '\\n%s\\n' '{"type":"turn.completed"}'
+            """)
+        start(runner, at: longLine, timeout: 25)
+        try await wait("oversized output recovery", seconds: 22) { !runner.working }
+        precondition(runner.status == tr("Завершено", "Done"))
+        precondition(runner.diagnostics.contains(tr("слишком длинная", "oversized")))
+        print("PASS oversized output is bounded and later events still parse")
+
+        let historyFile = folder.appendingPathComponent("private/history.json")
+        let store = HistoryStore(fileURL: historyFile)
+        let firstEntry = HistoryEntry(id: UUID(), timestamp: Date(), engine: "Codex", model: "",
+            folder: folder.path, sessionID: id, prompt: "Saved prompt", thinking: "", response: "Saved response",
+            status: "Done", duration: 1)
+        store.insert(firstEntry)
+        let reopened = HistoryStore(fileURL: historyFile)
+        precondition(reopened.entries == [firstEntry])
+        let permissions = try files.attributesOfItem(atPath: historyFile.path)[.posixPermissions] as? NSNumber
+        precondition(permissions?.intValue == 0o600)
+        reopened.delete(firstEntry.id)
+        precondition(HistoryStore(fileURL: historyFile).entries.isEmpty)
+        let invalid = Data("corrupt data".utf8)
+        try invalid.write(to: historyFile)
+        let corrupt = HistoryStore(fileURL: historyFile)
+        corrupt.insert(firstEntry)
+        precondition(corrupt.error != nil)
+        let retained = try Data(contentsOf: historyFile)
+        precondition(retained == invalid)
+        print("PASS history reload, deletion, private permissions, and damaged file preservation")
+
+        let markdown = ResponseBlock.parse("> Quote\n> More\n\n````swift\nlet value = 1\n```\n````")
+        precondition(markdown == [.quote("Quote\nMore"), .code("swift", "let value = 1\n```")])
+        print("PASS rendered quotes and matching Markdown code fences")
+    }
+
+    @MainActor
+    private static func wait(_ description: String, seconds: TimeInterval = 2,
+                             until condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition(), Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        precondition(condition(), "Timed out waiting for \(description)")
+    }
+}

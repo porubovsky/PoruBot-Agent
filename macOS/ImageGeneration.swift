@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 enum ImageGeneration: Equatable {
     case google, openAI
@@ -91,12 +92,24 @@ enum ImageGeneration: Equatable {
             image = bytes
             ext = "png"
         }
-        let file = folder.appendingPathComponent("PoruBot-\(UUID().uuidString.prefix(12)).\(ext)")
+        let file = folder.appendingPathComponent("Chernushka-\(UUID().uuidString.prefix(12)).\(ext)")
         try image.write(to: file, options: .withoutOverwriting)
         return file
     }
 
-    private static func readReference(_ reference: URL) throws -> (bytes: Data, mime: String, ext: String) {
+    static func saveCodexImage(_ data: Data, in folder: URL) throws -> URL {
+        let formats = ["public.png": "png", "public.jpeg": "jpg", "org.webmproject.webp": "webp"]
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let type = CGImageSourceGetType(source), let ext = formats[type as String],
+              CGImageSourceGetStatus(source) == .statusComplete else {
+            throw Failure(tr("Codex вернул неподдерживаемый или повреждённый файл.", "Codex returned an unsupported or corrupt image file."))
+        }
+        let file = folder.appendingPathComponent("Chernushka-\(UUID().uuidString.prefix(12)).\(ext)")
+        try data.write(to: file, options: .withoutOverwriting)
+        return file
+    }
+
+    static func readReference(_ reference: URL) throws -> (bytes: Data, mime: String, ext: String) {
         let ext = reference.pathExtension.lowercased()
         let formats = ["png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"]
         guard let mime = formats[ext] else {
