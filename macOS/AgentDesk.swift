@@ -185,9 +185,24 @@ struct Panel: View {
         return savedSessions.filter { $0.engine == engine.rawValue && $0.folder == workspace }
     }
 
-    private func selectSession(_ id: String, title: String? = nil) {
+    private func selectSession(_ id: String?, title: String? = nil, loadConversation: Bool = true) {
+        conversationLoad?.cancel()
         repeatLast = nil
-        selectedSession = SessionSelection(id: id, workspace: SavedSession.workspace(folder), title: title)
+        selectedSession = id.map { SessionSelection(id: $0, workspace: SavedSession.workspace(folder), title: title) }
+        runner.clearResult(preserveModels: true)
+        guard loadConversation, let id, engine == .codex, let executable = codexExecutable else { return }
+        runner.status = tr("Загружаю разговор…", "Loading conversation…")
+        conversationLoad = Task { @MainActor in
+            let conversation = try? await Task.detached {
+                try CodexConnection.conversation(executable: executable, id: id)
+            }.value
+            guard !Task.isCancelled, selectedSessionID == id, engine == .codex, !runner.working else { return }
+            if let conversation {
+                runner.showConversation(conversation)
+            } else {
+                runner.status = tr("Не удалось загрузить ответ из диалога.", "Could not load the conversation response.")
+            }
+        }
     }
 
     private func selectCodexSession(_ session: CodexConnection.Session) {
@@ -195,17 +210,6 @@ struct Panel: View {
             folder = session.cwd
         }
         selectSession(session.id, title: session.title)
-        runner.clearResult()
-        guard let executable = codexExecutable else { return }
-        conversationLoad?.cancel()
-        conversationLoad = Task { @MainActor in
-            let conversation = try? await Task.detached {
-                try CodexConnection.conversation(executable: executable, id: session.id)
-            }.value
-            guard !Task.isCancelled, selectedSessionID == session.id, engine == .codex,
-                  !runner.working, let conversation else { return }
-            runner.showConversation(conversation)
-        }
     }
 
     private func openHistory(_ entry: HistoryEntry) {
@@ -227,7 +231,7 @@ struct Panel: View {
         repeatLast = nil
         if !entry.isImage, engine.supportsSessions,
            let id = entry.sessionID, UUID(uuidString: id) != nil {
-            selectSession(id)
+            selectSession(id, loadConversation: false)
         }
         // Keep the saved outgoing prompt as-is, including any template present at the time.
         profile = .free
@@ -693,8 +697,7 @@ struct Panel: View {
     private var sessionMenu: some View {
         Menu {
             Button(tr("Новый разговор", "New conversation")) {
-                selectedSession = nil
-                repeatLast = nil
+                selectSession(nil)
             }.disabled(folder.isEmpty)
             if engine == .codex {
                 Button(tr("Переписки Codex…", "Codex conversations…")) { showCodexHistory = true }
@@ -868,10 +871,10 @@ struct Panel: View {
                             } else {
                                 TextField(tr("Имя или ID модели", "Model name or ID"), text: runSettings.model)
                             }
-                            Picker("Thinking level", selection: runSettings.effort) {
+                            Picker(tr("Уровень размышлений", "Thinking level"), selection: runSettings.effort) {
                                 Text(tr("По умолчанию", "Default")).tag("")
                                 ForEach(reasoningEfforts, id: \.self) {
-                                    Text($0).tag($0)
+                                    Text(reasoningEffortLabel($0)).tag($0)
                                 }
                             }
                             Picker(tr("Режим CLI", "CLI mode"), selection: runSettings.mode) {
@@ -996,6 +999,19 @@ struct Panel: View {
                             }.font(.caption)
                         }
                     }
+                    if !imageMode {
+                        DisclosureGroup(tr("Размышления", "Thinking"), isExpanded: $showThinking) {
+                            if runner.thinking.isEmpty {
+                                Text(tr("CLI пока не передал размышления для этого диалога.", "The CLI has not provided thinking for this conversation."))
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                ScrollView {
+                                    AgentResponseView(response: runner.thinking)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }.frame(maxHeight: 180)
+                            }
+                        }
+                    }
                     HStack {
                         section(tr("Результат", "Result"), icon: "text.alignleft")
                         Spacer()
@@ -1010,7 +1026,7 @@ struct Panel: View {
                         HStack(spacing: 10) {
                             metric(tr("Вход", "Input"), usage.input_tokens)
                             metric(tr("Выход", "Output"), usage.output_tokens)
-                            metric("Thinking", usage.thinking_tokens)
+                            metric(tr("Размышления", "Thinking"), usage.thinking_tokens)
                             metric(tr("Кэш", "Cache"), usage.cache_read_tokens ?? usage.cached_input_tokens ?? usage.cache_read_input_tokens)
                             metric(tr("Всего", "Total"), usage.total_tokens)
                         }
@@ -1022,12 +1038,6 @@ struct Panel: View {
                     }
                     ScrollView {
                         VStack(alignment: .leading, spacing: 10) {
-                            if !runner.thinking.isEmpty {
-                                DisclosureGroup(tr("Размышления", "Thinking"), isExpanded: $showThinking) {
-                                    AgentResponseView(response: runner.thinking)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
                             if let url = runner.generatedImage {
                                 if let image = NSImage(contentsOf: url) {
                                     Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 420)
@@ -1244,7 +1254,11 @@ struct Panel: View {
         dialog.canChooseFiles = false
         dialog.canChooseDirectories = true
         dialog.allowsMultipleSelection = false
-        if dialog.runModal() == .OK, let url = dialog.url { folder = url.path }
+        if dialog.runModal() == .OK, let url = dialog.url,
+           SavedSession.workspace(folder) != SavedSession.workspace(url.path) {
+            folder = url.path
+            selectSession(nil)
+        }
     }
 }
 

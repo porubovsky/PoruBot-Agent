@@ -52,6 +52,14 @@ struct RunnerChecks {
         precondition(runner.response == "First message")
         print("PASS refreshing models preserves the previous result")
 
+        runner.clearResult(preserveModels: true)
+        precondition(runner.response.isEmpty && runner.thinking.isEmpty && runner.activity.isEmpty)
+        precondition(runner.models.first?.id == "gemini-test-low")
+        runner.showConversation(.init(response: "Selected conversation", thinking: "Selected thinking"))
+        precondition(runner.response == "Selected conversation" && runner.thinking == "Selected thinking")
+        precondition(runner.models.first?.id == "gemini-test-low")
+        print("PASS switching conversations clears the previous result and preserves the model catalog")
+
         let rejected = try fixture("rejected", #"""
             printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Partial \"secret\""}}'
             printf '%s\n' '{"type":"turn.failed","error":{"message":"Bad \"secret\""}}'

@@ -30,7 +30,7 @@ sealed class AgentWindow : Form
 
     private readonly ThemeChoice engine = new() { AccessibleName = T("Движок", "Engine") };
     private readonly ThemeChoice model = new(true) { AccessibleName = T("Модель", "Model") };
-    private readonly ThemeChoice effort = new() { AccessibleName = T("Уровень Thinking", "Thinking level") };
+    private readonly ThemeChoice effort = new() { AccessibleName = T("Уровень размышлений", "Thinking level") };
     private readonly ThemeChoice modeChoice = new() { AccessibleName = T("Режим", "Mode") };
     private readonly ThemeChoice profile = new() { AccessibleName = T("Режим работы", "Task mode") };
     private readonly Button preview = Button(T("Промпт", "Prompt"));
@@ -159,7 +159,7 @@ sealed class AgentWindow : Form
         var launch = CreateSection(T("Запуск", "Run settings"));
         timeout.Items.AddRange(["60", "120", "180", "300", "600", "900"]);
         timeout.SelectedIndex = 2;
-        Add(launch, model, catalog, new ReadableLabel { Text = T("Уровень Thinking", "Thinking level"), Name = "muted" }, effort, plan,
+        Add(launch, model, catalog, new ReadableLabel { Text = T("Уровень размышлений", "Thinking level"), Name = "muted" }, effort, plan,
             new ReadableLabel { Text = T("Лимит задачи, секунд", "Time limit, seconds"), Name = "muted" }, timeout);
         var permissions = CreateSection(T("Доступ агента", "Agent access"));
         Add(permissions, commands, folders, sandbox, new ReadableLabel { Text = T("Настройки действуют, пока включены.", "Settings apply while enabled."), Name = "muted" });
@@ -406,6 +406,16 @@ sealed class AgentWindow : Form
         model.Items.Clear();
         model.Items.AddRange(selected.Models);
         model.SelectedIndex = AccountMode ? -1 : 0;
+        effort.DisplayLabel = item => item is string level ? level switch
+        {
+            "minimal" => T("Минимальный", "Minimal"),
+            "low" => T("Низкий", "Low"),
+            "medium" => T("Средний", "Medium"),
+            "high" => T("Высокий", "High"),
+            "xhigh" => T("Очень высокий", "Extra high"),
+            "max" => T("Максимальный", "Maximum"),
+            _ => level
+        } : "";
         effort.Items.Clear();
         effort.Items.AddRange(selected.Codex ? [T("По умолчанию", "Default"), "minimal", "low", "medium", "high", "xhigh"]
             : [T("По умолчанию", "Default"), "low", "medium", "high", "xhigh", "max"]);
@@ -750,7 +760,7 @@ sealed class AgentWindow : Form
         var outgoing = TaskPrompt();
         if (!catalogOnly && (!Directory.Exists(WorkingFolder) || string.IsNullOrWhiteSpace(editedPrompt ?? prompt.Text)))
         { state.Text = T("Выбери рабочую папку и введи задачу.", "Choose a working folder and enter a task."); return; }
-        var selectedEffort = effort.SelectedIndex <= 0 ? "" : effort.Text;
+        var selectedEffort = effort.SelectedIndex <= 0 ? "" : (effort.SelectedItem as string ?? "");
         var request = new AgentRequest(provider, secret, WorkingFolder, model.Text.Trim(), selectedEffort,
             plan.Checked, settings, outgoing, catalogOnly, models, selectedSession, account);
         if (!int.TryParse(timeout.Text, out int seconds) || seconds is < 30 or > 900)
